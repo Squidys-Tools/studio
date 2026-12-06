@@ -23,6 +23,12 @@ pub trait BlockContainerStyle: CoreStyle {
     fn justify_items(&self) -> AlignItems {
         Style::<Self::CustomIdent>::DEFAULT.justify_items
     }
+
+    /// The number of lines `line-clamp` keeps of the container's in-flow content, if it is set
+    #[inline(always)]
+    fn line_clamp(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// The set of styles required for a Block layout item (child of a Block container)

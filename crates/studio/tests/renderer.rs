@@ -80,6 +80,24 @@ fn line_clamp_limits_lines() {
 }
 
 #[test]
+fn line_clamp_counts_lines_through_nested_blocks() {
+    let r = fixture("line-clamp-nested.html", 120, 300);
+    let red = |p| near(p, [0xe0, 0x30, 0x30]);
+    // Each clamp ends at the box that holds its last line, which keeps its bottom padding and border.
+    let rows =
+        [("two paragraphs", 72), ("wrapper", 133), ("exact fit", 185), ("three paragraphs", 237), ("empty block", 289)];
+    for (case, y) in rows {
+        assert!(red(r.pixel(110, y)) && !red(r.pixel(110, y - 2)), "{case}: next block at {y}");
+    }
+    assert!(near(r.pixel(50, 131), [0x30, 0x30, 0xe0]), "wrapper: bottom border");
+    assert!(count(&r, 64, 64, 80, 67, dark) > 0, "two paragraphs: dots after line 3");
+    assert!(count(&r, 24, 116, 40, 119, dark) > 0, "wrapper: dots after line 2");
+    assert_eq!(count(&r, 24, 175, 40, 180, dark), 0, "exact fit: no dots when nothing follows");
+    assert!(count(&r, 24, 229, 40, 232, dark) > 0, "three paragraphs: dots after line 2");
+    assert!(count(&r, 24, 281, 40, 284, dark) > 0, "empty block: an in-flow box follows the exact fit");
+}
+
+#[test]
 fn line_clamp_hides_atoms_past_the_cut() {
     let r = fixture("line-clamp-atoms.html", 120, 100);
     let blue = |p| near(p, [0x30, 0x30, 0xe0]);

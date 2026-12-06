@@ -1033,14 +1033,28 @@ impl LayoutPassState<'_> {
             }
         }
 
-        // `line-clamp` ends the content at the bottom of the last line it keeps.
-        let clamped_lines = self.nodes[node_id]
-            .primary_styles()
-            .and_then(|s| {
-                let max_lines = &s.get_box().line_clamp.max_lines;
-                max_lines.lines_value().map(|n| n.0.max(1) as usize)
-            })
-            .filter(|&n| has_inline_content && n < counted_lines);
+        // `line-clamp` ends the content at the bottom of the last line it keeps. Without a clamp
+        // of its own, the lines count against the clamp of the Block Formatting Context.
+        let counted = if has_inline_content { counted_lines } else { 0 };
+        let own_clamp = self.nodes[node_id].primary_styles().and_then(|s| {
+            let max_lines = &s.get_box().line_clamp.max_lines;
+            max_lines.lines_value().map(|n| n.0.max(1) as usize)
+        });
+        #[cfg(feature = "floats")]
+        let lines_left = outer_block_ctx.line_clamp_lines_left();
+        #[cfg(not(feature = "floats"))]
+        let lines_left = block_ctx.line_clamp_lines_left();
+        let clamped_lines = match (own_clamp, lines_left) {
+            (Some(n), _) => Some(n).filter(|&n| n < counted),
+            (None, Some(lines_left)) if counted > 0 && *lines_left > 0 => {
+                let n = std::mem::replace(lines_left, lines_left.saturating_sub(counted));
+                // A last line that is the clamp point is clamped only if in-flow content follows.
+                Some(n).filter(|&n| {
+                    n < counted || (n == counted && self.in_flow_box_follows_in_clamp(node_id))
+                })
+            }
+            _ => None,
+        };
         if let Some(last_line) = clamped_lines.and_then(|n| inline_layout.layout.get(n - 1)) {
             height = last_line.metrics().block_max_coord;
         }
@@ -1406,6 +1420,30 @@ impl LayoutPassState<'_> {
 }
 
 impl LayoutPassState<'_> {
+    /// Whether an in-flow box follows `node_id` inside its nearest ancestor with a `line-clamp`
+    fn in_flow_box_follows_in_clamp(&self, node_id: NodeId) -> bool {
+        let mut node = &self.nodes[node_id];
+        while let Some(parent) = node.layout_parent.get().map(|id| &self.nodes[id]) {
+            let children = parent.layout_children.borrow();
+            let following = children.iter().flatten().skip_while(|&&id| id != node.id);
+            if following.skip(1).any(|&id| {
+                let child = &self.nodes[id];
+                !child.is_out_of_flow()
+                    && child.primary_styles().is_some_and(|s| {
+                        !s.clone_display().is_none() && !s.clone_float().is_floating()
+                    })
+            }) {
+                return true;
+            }
+            let styles = parent.primary_styles();
+            if styles.is_some_and(|s| s.get_box().line_clamp.max_lines.lines_value().is_some()) {
+                return false;
+            }
+            node = parent;
+        }
+        false
+    }
+
     /// Flags the atomic inlines of `layout` that its truncation cuts off their line, so that
     /// paint skips them like the glyphs past the cut.
     fn mark_truncated_atoms(&mut self, layout: &TextLayout) {

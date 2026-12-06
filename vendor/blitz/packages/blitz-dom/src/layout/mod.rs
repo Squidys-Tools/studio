@@ -831,6 +831,10 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
+        // The cache does not replay the lines a child counts against a `line-clamp`
+        if block_ctx.as_ref().is_some_and(|ctx| ctx.has_line_clamp()) {
+            return self.compute_child_layout_internal(node_id, inputs, block_ctx);
+        }
         compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
         })

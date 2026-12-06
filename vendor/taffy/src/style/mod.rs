@@ -1204,6 +1204,11 @@ impl<T: BlockContainerStyle> BlockContainerStyle for &'_ T {
     fn justify_items(&self) -> AlignItems {
         (*self).justify_items()
     }
+
+    #[inline(always)]
+    fn line_clamp(&self) -> Option<usize> {
+        (*self).line_clamp()
+    }
 }
 
 #[cfg(feature = "block_layout")]

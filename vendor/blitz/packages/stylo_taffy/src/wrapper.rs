@@ -378,6 +378,12 @@ impl<T: Deref<Target = ComputedValues>> taffy::BlockContainerStyle for TaffyStyl
         self.inline_item_alignment((self.style.get_position().justify_items.computed.0).0)
             .unwrap_or(taffy::AlignItems::NORMAL)
     }
+
+    #[inline]
+    fn line_clamp(&self) -> Option<usize> {
+        let max_lines = &self.style.get_box().line_clamp.max_lines;
+        max_lines.lines_value().map(|n| n.0.max(1) as usize)
+    }
 }
 
 impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {

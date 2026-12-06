@@ -42,6 +42,9 @@ pub struct BlockFormattingContext {
     /// The float positioning context that handles positioning floats within this Block Formatting Context
     #[cfg(feature = "float_layout")]
     float_context: FloatContext,
+    /// The number of lines left before the `line-clamp` point of this Block Formatting Context, if
+    /// it has one. Once it is zero, each block that holds the clamp point ends there.
+    line_clamp: Option<usize>,
 }
 
 impl Default for BlockFormattingContext {
@@ -49,6 +52,7 @@ impl Default for BlockFormattingContext {
         Self {
             #[cfg(feature = "float_layout")]
             float_context: FloatContext::new(),
+            line_clamp: None,
         }
     }
 }
@@ -141,6 +145,22 @@ impl BlockContext<'_> {
     /// Returns whether this block is the root block of it's Block Formatting Context
     pub fn is_bfc_root(&self) -> bool {
         self.is_root
+    }
+
+    /// Whether a `line-clamp` counts the lines of this Block Formatting Context
+    pub fn has_line_clamp(&self) -> bool {
+        self.bfc.line_clamp.is_some()
+    }
+
+    /// The number of lines left before the `line-clamp` point, which an inline formatting context
+    /// counts its lines against
+    pub fn line_clamp_lines_left(&mut self) -> Option<&mut usize> {
+        self.bfc.line_clamp.as_mut()
+    }
+
+    /// Whether the lines laid out so far reach the `line-clamp` point
+    fn line_clamp_reached(&self) -> bool {
+        self.bfc.line_clamp == Some(0)
     }
 }
 
@@ -633,6 +653,7 @@ fn compute_inner(
     let text_align = style.text_align();
     let align_content = style.align_content();
     let justify_items = style.justify_items();
+    let line_clamp = style.line_clamp();
     drop(style);
 
     // 1. Generate items
@@ -676,6 +697,9 @@ fn compute_inner(
     let resolved_border =
         raw_border.resolve_or_zero(Some(percentage_resolution_width), |val, basis| tree.calc(val, basis));
     let resolved_content_box_inset = resolved_padding + resolved_border + scrollbar_gutter;
+    // The lines of the in-flow content are counted against the clamp, down through nested blocks
+    // that share the Block Formatting Context. A nested clamp counts on its own.
+    let outer_line_clamp = line_clamp.map(|lines| block_ctx.bfc.line_clamp.replace(lines));
     #[cfg_attr(not(feature = "content_size"), allow(unused_mut))]
     let (
         mut inflow_overflow_rect,
@@ -703,6 +727,9 @@ fn compute_inner(
         is_scroll_container,
         block_ctx,
     );
+    if let Some(outer_line_clamp) = outer_line_clamp {
+        block_ctx.bfc.line_clamp = outer_line_clamp;
+    }
 
     // Root BFCs contain floats: the content height extends to the bottom margin edge of any
     // floated descendant, and the container's bottom padding and border sit below that
@@ -1298,6 +1325,8 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     // clearance. Such margins collapse with the margins of following siblings but the resulting
     // margin does not collapse with the bottom margin of the parent block.
     let mut active_margin_set_has_clearance = false;
+    // The bottom of the child that holds the `line-clamp` point, which ends the content
+    let mut line_clamp_end: Option<f32> = None;
 
     #[cfg(feature = "float_layout")]
     let mut has_active_floats = block_ctx.has_active_floats(committed_y_offset);
@@ -1632,6 +1661,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             #[cfg(feature = "float_layout")]
             let mut child_float_contribution = f32::NEG_INFINITY;
 
+            let line_clamp_reached_before = block_ctx.line_clamp_reached();
             let mut item_layout = if item.is_in_same_bfc {
                 // Replaced elements may not have a known width (they are sized by their
                 // measure function rather than stretch-sized)
@@ -1949,6 +1979,9 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 y_offset_for_absolute = committed_y_offset + item_layout.size.height + y_margin_offset;
             } else {
                 committed_y_offset = location.y - inset_offset.y + item_layout.size.height;
+                if !line_clamp_reached_before && block_ctx.line_clamp_reached() {
+                    line_clamp_end = Some(committed_y_offset);
+                }
                 // A self-collapsing item with clearance is not collapsed through (its margins do not collapse
                 // with margins of preceding siblings), but its top and bottom margins still collapse with each
                 // other and with the margins of following siblings.
@@ -1972,6 +2005,12 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
         }
     }
 
+    // Content past a `line-clamp` point, and the margins below it, do not add to the height
+    if let Some(line_clamp_end) = line_clamp_end {
+        committed_y_offset = line_clamp_end;
+        active_collapsible_margin_set = CollapsibleMarginSet::ZERO;
+        active_margin_set_has_clearance = false;
+    }
     // The margins of a self-collapsing element with clearance do not collapse with the bottom
     // margin of the parent block: they extend the parent's content height instead of escaping it
     let last_child_bottom_margin_set =
