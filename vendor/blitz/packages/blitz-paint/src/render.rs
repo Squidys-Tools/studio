@@ -381,6 +381,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         };
         if styles.clone_display().outside() == DisplayOutside::None
+            || node.flags.is_truncated()
             || (!root && node.is_out_of_flow())
             || styles.get_inherited_box().visibility != StyloVisibility::Visible
             || node.element_data().is_none()
@@ -483,7 +484,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         };
 
         // Neither display: none nor display: contents paints a box.
-        if styles.clone_display().outside() == DisplayOutside::None {
+        if styles.clone_display().outside() == DisplayOutside::None || node.flags.is_truncated() {
             return;
         }
 
@@ -1059,10 +1060,9 @@ impl ElementCx<'_, '_> {
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
             let truncation = text_layout.truncation.as_deref();
-            let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
             crate::text::draw_inline_backgrounds(
                 scene,
-                text_layout.layout.lines().take(line_count),
+                text_layout.layout.lines(),
                 self.context.dom,
                 transform,
                 self.node.id,

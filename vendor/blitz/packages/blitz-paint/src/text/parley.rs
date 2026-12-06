@@ -139,8 +139,7 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
-    let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
-    for (index, line) in lines.take(line_count).enumerate() {
+    for (index, line) in lines.enumerate() {
         let kept = truncation.map_or(f32::NEG_INFINITY..f32::INFINITY, |t| t.kept(index));
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which

@@ -36,7 +36,7 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
-    /// Lines hidden by `line-clamp` or shortened by `text-overflow: ellipsis`. Set by each
+    /// Lines shortened by `text-overflow` or ended by `line-clamp`. Set by each
     /// `RunMode::PerformLayout` run of inline layout.
     pub truncation: Option<Box<Truncation>>,
 }
@@ -44,8 +44,6 @@ pub struct TextLayout {
 /// How paint truncates the lines of an inline formatting context (in layout units).
 #[derive(Clone)]
 pub struct Truncation {
-    /// The number of lines painted: lines past a `line-clamp` are hidden.
-    pub line_count: usize,
     /// Lines whose glyphs outside `kept` are hidden, with a marker painted at `marker_x`.
     pub lines: Vec<TruncatedLine>,
     /// The markers that end lines ("…" or a `text-overflow` string), each laid out as a single

@@ -1,0 +1,9 @@
+<!doctype html><style>
+body{margin:0;background:#fff;font:20px/24px sans-serif;color:#000}
+div{position:absolute;left:0;width:100px;overflow:hidden}
+.ell{top:0;white-space:nowrap;text-overflow:ellipsis}
+.clamp{top:40px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:1;overflow:visible}
+.b{display:inline-block;width:20px;height:16px;background:#3030e0}
+</style>
+<div class="ell">a<span class="b"></span>aaaa<span class="b"></span>aaaa</div>
+<div class="clamp">a<span class="b"></span>aaaa<svg width="20" height="16"><rect width="20" height="16" fill="#3030e0"/></svg> aa<span class="b"></span></div>

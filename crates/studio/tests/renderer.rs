@@ -80,6 +80,19 @@ fn line_clamp_limits_lines() {
 }
 
 #[test]
+fn line_clamp_hides_atoms_past_the_cut() {
+    let r = fixture("line-clamp-atoms.html", 120, 100);
+    let blue = |p| near(p, [0x30, 0x30, 0xe0]);
+    for (kind, y) in [("ellipsis", 0), ("clamp", 40)] {
+        assert!(count(&r, 12, y + 4, 30, y + 18, blue) > 0, "{kind}: the box before the cut paints");
+        assert_eq!(count(&r, 77, y + 3, 95, y + 12, blue), 0, "{kind}: the atom past the cut is hidden");
+    }
+    // As in Chromium, lines past a clamp still paint; only the box's height stops at the clamp.
+    assert!(count(&r, 0, 66, 20, 83, dark) > 0, "line past the clamp: glyphs");
+    assert!(count(&r, 23, 67, 41, 82, blue) > 0, "line past the clamp: box");
+}
+
+#[test]
 fn aspect_ratio_sizes_flex_and_grid_containers() {
     // 40px wide at 2/3 gives 60px tall; inkling's X-post media boxes are grids sized this way.
     let r = fixture("aspect-ratio.html", 150, 70);

@@ -24,7 +24,9 @@ use stylo_taffy::StyleFlags;
 
 use crate::layout::LayoutPassState;
 use crate::layout::resolve_calc_value;
-use crate::node::{InlineLayoutBoxKind, TextBrush, TruncatedLine, Truncation};
+use crate::node::{
+    InlineLayoutBoxKind, NodeFlags, TextBrush, TextLayout, TruncatedLine, Truncation,
+};
 use crate::text::parley::stylo_to_parley;
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
@@ -1333,6 +1335,7 @@ impl LayoutPassState<'_> {
                 clamped_lines,
                 overflow.x != Overflow::Visible,
             );
+            self.mark_truncated_atoms(&inline_layout);
         }
 
         // Put layout back
@@ -1403,6 +1406,33 @@ impl LayoutPassState<'_> {
 }
 
 impl LayoutPassState<'_> {
+    /// Flags the atomic inlines of `layout` that its truncation cuts off their line, so that
+    /// paint skips them like the glyphs past the cut.
+    fn mark_truncated_atoms(&mut self, layout: &TextLayout) {
+        for (_, node_id) in layout.boxes_in_document_order() {
+            self.nodes[node_id].flags.remove(NodeFlags::IS_TRUNCATED);
+        }
+        let Some(truncation) = layout.truncation.as_deref() else {
+            return;
+        };
+        for truncated in &truncation.lines {
+            let Some(line) = layout.layout.get(truncated.index) else {
+                continue;
+            };
+            for item in line.items() {
+                let parley::PositionedLayoutItem::InlineBox(ibox) = item else {
+                    continue;
+                };
+                let node_id = NodeId::from_u64(ibox.id);
+                if layout.inline_box_char_index(node_id).is_some()
+                    && !truncated.kept.contains(&(ibox.x + ibox.width / 2.0))
+                {
+                    self.nodes[node_id].flags.insert(NodeFlags::IS_TRUNCATED);
+                }
+            }
+        }
+    }
+
     /// How paint truncates the lines of `layout`: `line-clamp` keeps `clamped_lines` lines, and
     /// `text-overflow` shortens the lines that overflow the content box (`0..max_x`) when the box
     /// clips its inline overflow (`clips_inline`).
@@ -1495,7 +1525,6 @@ impl LayoutPassState<'_> {
             });
         }
         Some(Box::new(Truncation {
-            line_count,
             lines,
             markers: markers.into_iter().map(|(_, layout)| layout).collect(),
         }))

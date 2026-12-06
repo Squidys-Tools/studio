@@ -62,6 +62,8 @@ bitflags! {
         const IS_IN_DOCUMENT = 0b00000100;
         /// Whether the node is an inline box whose in-flow content is block-level only
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
+        /// Whether the node is an atomic inline cut off its line by `text-overflow` or `line-clamp`
+        const IS_TRUNCATED = 0b00010000;
     }
 }
 
@@ -79,6 +81,11 @@ impl NodeFlags {
     #[inline(always)]
     pub fn is_in_document(&self) -> bool {
         self.contains(Self::IS_IN_DOCUMENT)
+    }
+
+    #[inline(always)]
+    pub fn is_truncated(&self) -> bool {
+        self.contains(Self::IS_TRUNCATED)
     }
 
     #[inline(always)]
