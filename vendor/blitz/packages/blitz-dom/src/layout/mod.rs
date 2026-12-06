@@ -260,6 +260,39 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// Hands a text control the width of its content box once layout has sized it: a textarea
+    /// wraps its text to it, and a single-line input aligns its placeholder in it.
+    fn set_text_input_content_width(
+        &mut self,
+        node_id: NodeId,
+        inputs: taffy::tree::LayoutInput,
+        output: &taffy::tree::LayoutOutput,
+    ) {
+        if inputs.run_mode != RunMode::PerformLayout {
+            return;
+        }
+        let pb = {
+            let style = self.nodes[dom_node_id(node_id)].layout_style();
+            style
+                .padding()
+                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                + style
+                    .border()
+                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+        };
+        let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
+        let doc = &mut *self.doc;
+        let node = &mut doc.nodes[dom_node_id(node_id)];
+        if let Some(input) = node
+            .data
+            .downcast_element_mut()
+            .and_then(|el| el.text_input_data_mut())
+        {
+            input.set_content_width(content_width);
+            input.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+        }
+    }
+
     fn dispatch_child_layout(
         &mut self,
         node_id: NodeId,
@@ -341,31 +374,7 @@ impl LayoutPassState<'_> {
                             height: resolved_line_height.unwrap_or(16.0) * rows,
                         },
                     );
-                    if inputs.run_mode == RunMode::PerformLayout {
-                        let pb = {
-                            let style = node.layout_style();
-                            style
-                                .padding()
-                                .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                                + style
-                                    .border()
-                                    .resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
-                        };
-                        let content_width = (output.size.width - pb.horizontal_axis_sum()).max(0.0);
-                        let doc = &mut *self.doc;
-                        let node = &mut doc.nodes[dom_node_id(node_id)];
-                        if let Some(input) = node
-                            .data
-                            .downcast_element_mut()
-                            .and_then(|el| el.text_input_data_mut())
-                        {
-                            input.set_wrap_width(Some(content_width));
-                            input.refresh_layout(
-                                &mut doc.font_ctx.lock().unwrap(),
-                                &mut doc.layout_ctx,
-                            );
-                        }
-                    }
+                    self.set_text_input_content_width(node_id, inputs, &output);
                     return output;
                 }
 
@@ -399,7 +408,7 @@ impl LayoutPassState<'_> {
                             );
                         }
                         None | Some("text" | "password" | "email" | "tel" | "url" | "search") => {
-                            return compute_leaf_layout(
+                            let output = compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
@@ -412,6 +421,8 @@ impl LayoutPassState<'_> {
                                     height: resolved_line_height.unwrap_or(16.0),
                                 },
                             );
+                            self.set_text_input_content_width(node_id, inputs, &output);
+                            return output;
                         }
                         _ => {}
                     }

@@ -104,8 +104,12 @@ fn aspect_ratio_sizes_flex_and_grid_containers() {
 
 #[test]
 fn placeholders_paint() {
-    let r = fixture("placeholder.html", 220, 110);
+    let r = fixture("placeholder.html", 220, 230);
     let grey = |p| near(p, [0x80, 0x80, 0x80]);
     assert!(count(&r, 0, 0, 200, 40, grey) > 0, "textarea placeholder");
     assert!(count(&r, 0, 60, 200, 100, grey) > 0, "input placeholder");
+    assert_eq!(count(&r, 0, 120, 50, 160, grey), 0, "centred placeholder: nothing at the left");
+    assert!(count(&r, 70, 120, 130, 160, grey) > 0, "centred placeholder: in the middle");
+    assert_eq!(count(&r, 0, 180, 100, 220, grey), 0, "RTL placeholder: nothing at the left");
+    assert!(count(&r, 130, 180, 200, 220, grey) > 0, "RTL placeholder: at the right");
 }

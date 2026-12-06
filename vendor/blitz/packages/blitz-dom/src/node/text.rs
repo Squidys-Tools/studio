@@ -20,6 +20,8 @@ pub struct TextInputData {
     /// A parley TextEditor instance
     pub editor: Box<parley::PlainEditor<TextBrush>>,
     wrap_width: Option<f32>,
+    /// The width of the content box in CSS pixels, once layout has sized it.
+    content_width: Option<f32>,
     /// Whether the input is a singleline or multiline input
     pub is_multiline: bool,
     /// The scroll offset of the text content within the input, in CSS (unscaled) pixels.
@@ -41,6 +43,7 @@ pub struct Placeholder {
     pub(crate) text: String,
     pub(crate) style: parley::TextStyle<'static, 'static, TextBrush>,
     pub(crate) alignment: parley::Alignment,
+    pub(crate) base_direction: parley::BaseDirection,
     pub color: style::color::AbsoluteColor,
     pub layout: parley::Layout<TextBrush>,
 }
@@ -58,6 +61,7 @@ impl TextInputData {
         Self {
             editor,
             wrap_width: None,
+            content_width: None,
             is_multiline,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
@@ -77,11 +81,14 @@ impl TextInputData {
         };
         let scale = self.editor.get_scale();
         let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &placeholder.style);
+        builder.set_base_direction(placeholder.base_direction);
         builder.push_text(&placeholder.text);
         let layout = &mut placeholder.layout;
         *layout = builder.build().0;
         layout.set_alignment(placeholder.alignment, parley::AlignmentOptions::default());
-        layout.break_all_lines(self.wrap_width.map(|width| width * scale));
+        // A single-line input's placeholder does not wrap (see `placeholder` in construct.rs), so
+        // this width only aligns it.
+        layout.break_all_lines(self.content_width.map(|width| width * scale));
     }
 
     pub(crate) fn set_scale(&mut self, scale: f32) {
@@ -96,6 +103,15 @@ impl TextInputData {
         self.wrap_width = width;
         self.editor
             .set_width(width.map(|width| width * self.editor.get_scale()));
+    }
+
+    /// Sets the width of the content box in CSS pixels: a textarea wraps its text to it, and the
+    /// placeholder is aligned in it.
+    pub(crate) fn set_content_width(&mut self, width: f32) {
+        self.content_width = Some(width);
+        if self.is_multiline {
+            self.set_wrap_width(Some(width));
+        }
     }
 
     /// Returns the CSS-pixel offset that centers a single line in the content box.

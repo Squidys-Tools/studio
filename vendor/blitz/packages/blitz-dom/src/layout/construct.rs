@@ -921,7 +921,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     } else {
         node.attr(local_name!("value")).unwrap_or("").to_string()
     };
-    let placeholder = placeholder(doc, input_element_id, alignment);
+    let placeholder = placeholder(doc, input_element_id, alignment, is_multiline);
     let node = &mut doc.nodes[input_element_id];
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
@@ -981,6 +981,7 @@ fn placeholder(
     doc: &BaseDocument,
     node_id: NodeId,
     alignment: parley::Alignment,
+    is_multiline: bool,
 ) -> Option<Box<Placeholder>> {
     use style::selector_parser::PseudoElement;
     use style::stylist::RuleInclusion;
@@ -1006,10 +1007,19 @@ fn placeholder(
             None,
         )
         .unwrap_or_else(|| primary.clone());
+    let mut style = stylo_to_parley::style(node_id, &styles);
+    // A single-line input's placeholder is one line, as its value is.
+    if !is_multiline {
+        style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+    }
     Some(Box::new(Placeholder {
         text,
-        style: stylo_to_parley::style(node_id, &styles),
+        style,
         alignment,
+        base_direction: stylo_to_parley::base_direction(
+            primary.clone_direction(),
+            primary.clone_unicode_bidi(),
+        ),
         color: styles.clone_color(),
         layout: parley::Layout::new(),
     }))
