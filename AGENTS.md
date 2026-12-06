@@ -4,7 +4,7 @@ A standalone, agent-first film studio. A Rust core behind a command API renders 
 
 ## Rules
 
-- Run `tools/vendor.sh` once after cloning. Never commit `vendor/`; change a fork by committing in `vendor/<name>` and re-exporting `patches/<name>/`.
+- `vendor/` holds our Blitz, Stylo and Taffy forks. Edit them in place like our own code; keep each change minimal so it applies to a newer upstream.
 - Run tests with `cargo test --release`.
 - When a copy renders wrong, fix the renderer, not the copy. Add a fixture in `fixtures/renderer/` and a case in `crates/studio/tests/renderer.rs` that fails without the fix.
 - Scratch output goes in `.scratch/`, which is ignored. Commit no captured app screenshots, user data or machine paths.

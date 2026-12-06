@@ -8,13 +8,13 @@ The bake-off rendered 12 frozen inkling states at 1440×900 ×4 with Blitz, Serv
 
 ## Forks
 
-`vendor/` holds our forks. It is not committed: `tools/vendor.sh` rebuilds it from the pins plus `patches/<name>/*.patch`. To change a fork, commit inside `vendor/<name>`, then re-export its patches as the script's header shows.
+`vendor/` holds our forks as plain source. Commit `615c95b` adds them unmodified, so `git diff 615c95b -- vendor/` shows every change we made. To move to a newer upstream, take that diff and apply it to the new release.
 
-| Fork | Base | Patches |
-|---|---|---|
-| blitz | `56fe76f1` on GitHub | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow: ellipsis`, and `::placeholder` on inputs and textareas. |
-| stylo | 0.25.0 from crates.io | Parses `-webkit-line-clamp` in Servo mode. |
-| taffy | 0.16.1 from crates.io | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. |
+| Fork | Upstream | Role | Our changes |
+|---|---|---|---|
+| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow: ellipsis`, and `::placeholder` on inputs and textareas. |
+| stylo | 0.25.0 from crates.io | CSS parsing and the cascade (Firefox's style engine) | Parses `-webkit-line-clamp` in Servo mode. |
+| taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. |
 
 Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fixture in `fixtures/renderer/`. Run them with `cargo test --release`. Unoptimized layout is too slow to test.
 
