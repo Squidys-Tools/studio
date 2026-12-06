@@ -26,6 +26,18 @@ The renderer has no copy rules beyond these. CSS it gets wrong is fixed in our B
 
 Compositing `base`, then every `anchor/*` in paint order, gives back `color`. The exception is an anchor that a later non-anchored sibling paints over; `studio copy check` warns about that case.
 
+## CLI
+
+`studio copy <in.html> <out-dir> <width> <height> <scale>` renders one static copy and writes:
+
+- `color.png` and `base.png`
+- `anchor/<name>.png` for every `data-anchor`, in paint order in `boxes.json`
+- `id.png`, a 16-bit grayscale PNG (big-endian samples, as PNG stores them)
+- `text.png`, an 8-bit grayscale PNG
+- `boxes.json`, with `anchors` (`id`, `borderBox`, `clip`) and the `regions` array accepted by `studio twin diff --regions`
+
+The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, anchor pixels outside the subtree are zero, and an ancestor's opacity multiplies both color and alpha inside it. The CLI does not yet apply states or vars; those belong to the film core that calls this renderer.
+
 ## How layers are painted
 
 Blitz's painter (`blitz-paint/src/render.rs`) walks the tree once, from `render_element` to `draw_children`, carrying transforms, clips and opacity. A layer is the same walk with a filter:

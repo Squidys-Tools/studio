@@ -12,7 +12,7 @@ The bake-off rendered 12 frozen inkling states at 1440×900 ×4 with Blitz, Serv
 
 | Fork | Upstream | Role | Our changes |
 |---|---|---|---|
-| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow` (ellipsis or a string, either side, RTL), and `::placeholder` on inputs and textareas, and `text-align` on single-line input values. |
+| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow` (ellipsis or a string, either side, RTL), and `::placeholder` on inputs and textareas, and `text-align` on single-line input values. Its paint walk also takes the layer filters in `docs/copy-format.md` and can record transformed box geometry while painting. |
 | stylo | 0.25.0 from crates.io | CSS parsing and the cascade (Firefox's style engine) | Parses `-webkit-line-clamp` in Servo mode. |
 | taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. A block container's `line-clamp` counts the lines of nested blocks and ends its height at the clamp line. |
 

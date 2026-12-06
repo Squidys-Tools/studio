@@ -33,6 +33,7 @@ pub(crate) fn draw_inline_backgrounds<'a>(
     doc: &BaseDocument,
     transform: Affine,
     inline_root_id: NodeId,
+    run_filter: Option<&dyn Fn(NodeId) -> bool>,
 ) {
     for line in lines {
         for item in line.items() {
@@ -41,6 +42,9 @@ pub(crate) fn draw_inline_backgrounds<'a>(
             };
 
             let node_id = glyph_run.style().brush.id;
+            if run_filter.is_some_and(|filter| !filter(node_id)) {
+                continue;
+            }
             if node_id == inline_root_id {
                 continue;
             }
@@ -86,6 +90,7 @@ pub(crate) struct RunRecord {
     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
     /// Glyphs outside this x range are hidden by an ellipsis.
     pub(crate) kept: Range<f32>,
+    pub(crate) include: bool,
 }
 
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
@@ -103,6 +108,8 @@ pub(crate) struct DrawTextContext {
 pub(crate) struct TextPaintOptions {
     pub scale: f64,
     pub brush_override: Option<Color>,
+    /// Whether underlines, strikes and composition marks paint with the text.
+    pub decorations: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -115,10 +122,12 @@ pub(crate) fn stroke_text<'a>(
     inline_root_id: NodeId,
     truncation: Option<&Truncation>,
     context: &mut DrawTextContext,
+    run_filter: Option<&dyn Fn(NodeId) -> bool>,
 ) {
     let TextPaintOptions {
         scale,
         brush_override,
+        decorations,
     } = options;
     let DrawTextContext {
         stack,
@@ -163,6 +172,7 @@ pub(crate) fn stroke_text<'a>(
             let font_size = run.font_size();
             let metrics = run.font_metrics();
             let style = glyph_run.style();
+            let include = run_filter.is_none_or(|filter| filter(style.brush.id));
 
             let css_font_size = font_size as f64 / scale;
 
@@ -200,12 +210,13 @@ pub(crate) fn stroke_text<'a>(
                 .map(|e| (e.fill_color, e.text_shadows.clone()))
                 .unwrap_or((Color::BLACK, None));
             let fill_color = brush_override.unwrap_or(fill_color);
-            let shadows = shadows.filter(|_| brush_override.is_none());
+            let shadows = shadows.filter(|_| brush_override.is_none() && include);
             line_has_shadows |= shadows.is_some();
             run_records.push(RunRecord {
                 fill_color,
                 shadows,
                 kept: kept.clone(),
+                include,
             });
             let run_end = glyph_run.offset() + glyph_run.advance();
             if glyph_run.offset() >= kept.end || run_end <= kept.start {
@@ -232,7 +243,7 @@ pub(crate) fn stroke_text<'a>(
             let run_node_id = style.brush.id;
 
             for entry in stack.iter() {
-                if entry.decoration.is_none() {
+                if !include || !decorations || entry.decoration.is_none() {
                     continue;
                 }
                 let idx = match deco_boxes.iter().position(|d| d.node_id == entry.node_id) {
@@ -263,7 +274,7 @@ pub(crate) fn stroke_text<'a>(
             }
 
             // A text input's editor underlines the text an input method is composing.
-            if style.underline.is_some() {
+            if include && decorations && style.underline.is_some() {
                 let acc = composing.get_or_insert_with(|| LineDecoration {
                     node_id: run_node_id,
                     deco: ResolvedDecoration::composition_underline(fill_color),
@@ -294,6 +305,9 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+            if !record.include {
+                continue;
+            }
             draw_glyph_run(
                 scene,
                 &glyph_run,
@@ -304,27 +318,29 @@ pub(crate) fn stroke_text<'a>(
         }
 
         // Pass 4: decorations, on top of the glyphs.
-        flush_line_decorations(
-            scene,
-            transform,
-            options,
-            deco_boxes,
-            win_ascent_ratios,
-            inline_root_id,
-            line.metrics().baseline,
-            None,
-        );
-        if let Some(composing) = composing {
+        if decorations {
             flush_line_decorations(
                 scene,
                 transform,
                 options,
-                std::slice::from_ref(&composing),
+                deco_boxes,
                 win_ascent_ratios,
                 inline_root_id,
                 line.metrics().baseline,
                 None,
             );
+            if let Some(composing) = composing {
+                flush_line_decorations(
+                    scene,
+                    transform,
+                    options,
+                    std::slice::from_ref(&composing),
+                    win_ascent_ratios,
+                    inline_root_id,
+                    line.metrics().baseline,
+                    None,
+                );
+            }
         }
     }
 }
@@ -340,6 +356,7 @@ pub(crate) fn draw_ellipses(
     options: TextPaintOptions,
     inline_root_id: NodeId,
     context: &mut DrawTextContext,
+    run_filter: Option<&dyn Fn(NodeId) -> bool>,
 ) {
     for truncated in &truncation.lines {
         let marker = &truncation.markers[truncated.marker];
@@ -360,6 +377,7 @@ pub(crate) fn draw_ellipses(
             inline_root_id,
             None,
             context,
+            run_filter,
         );
     }
 }

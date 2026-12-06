@@ -19,7 +19,7 @@ use crate::kurbo_css::NonUniformRoundedRectRadii;
 use crate::layers::LayerManager;
 use crate::sizing::compute_object_fit;
 use crate::text::{DrawTextContext, TextPaintOptions};
-use crate::{CustomWidgetSceneMap, SELECTION_COLOR};
+use crate::{CustomWidgetSceneMap, PaintFilter, PaintedNode, SELECTION_COLOR};
 use anyrender::{AntiAliasing, PaintScene, Scene};
 use blitz_dom::node::{
     ListItemLayout, ListItemLayoutPosition, Marker, NodeData, RasterImageData, TextInputData,
@@ -136,6 +136,9 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    pub(crate) filter: PaintFilter,
+    pub(crate) probe_nodes: Vec<NodeId>,
+    pub(crate) painted: RefCell<Vec<PaintedNode>>,
 
     // Pre-computed `Scene`s for each CustomWidget
     pub(crate) custom_widget_scenes: &'a CustomWidgetSceneMap,
@@ -151,6 +154,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         initial_x: f64,
         initial_y: f64,
         custom_widget_scenes: &'a CustomWidgetSceneMap,
+        filter: PaintFilter,
+        probe_nodes: &[NodeId],
     ) -> Self {
         let selection_ranges: HashMap<NodeId, (usize, usize)> = dom
             .get_text_selection_ranges()
@@ -194,7 +199,63 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
+            filter,
+            probe_nodes: probe_nodes.to_vec(),
+            painted: RefCell::new(Vec::new()),
             custom_widget_scenes,
+        }
+    }
+
+    pub(crate) fn painted_nodes(self) -> Vec<PaintedNode> {
+        self.painted.into_inner()
+    }
+
+    fn node_is_within(&self, mut node_id: NodeId, ancestor: NodeId) -> bool {
+        loop {
+            if node_id == ancestor {
+                return true;
+            }
+            let Some(parent) = self.dom.as_ref().tree()[node_id].parent else {
+                return false;
+            };
+            node_id = parent;
+        }
+    }
+
+    fn paints_own_content(&self, node_id: NodeId) -> bool {
+        match &self.filter {
+            PaintFilter::All | PaintFilter::Except(_) | PaintFilter::TextOnly => true,
+            PaintFilter::Only { anchor, .. } => self.node_is_within(node_id, *anchor),
+        }
+    }
+
+    fn skips_subtree(&self, node_id: NodeId) -> bool {
+        match &self.filter {
+            PaintFilter::Except(nodes) => nodes.contains(&node_id),
+            PaintFilter::Only { anchor, others } => {
+                node_id != *anchor
+                    && others.contains(&node_id)
+                    && !self.node_is_within(*anchor, node_id)
+            }
+            PaintFilter::All | PaintFilter::TextOnly => false,
+        }
+    }
+
+    /// Whether a glyph run whose innermost inline element is `node_id` belongs in this layer.
+    /// Inline elements have no box of their own, so they cannot be filtered by `render_element`.
+    fn paints_text_run(&self, node_id: NodeId) -> bool {
+        match &self.filter {
+            PaintFilter::All | PaintFilter::TextOnly => true,
+            PaintFilter::Except(nodes) => !nodes
+                .iter()
+                .any(|anchor| self.node_is_within(node_id, *anchor)),
+            PaintFilter::Only { anchor, others } => {
+                self.node_is_within(node_id, *anchor)
+                    && !others.iter().any(|other| {
+                        self.node_is_within(node_id, *other)
+                            && !self.node_is_within(*anchor, *other)
+                    })
+            }
         }
     }
 
@@ -231,8 +292,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .get_background_color()
                     .resolve_to_absolute(&current_color)
             });
+        let paints_canvas_background = self.canvas_background_node_id.is_some_and(|id| {
+            !self.skips_subtree(id)
+                && match &self.filter {
+                    PaintFilter::Only { anchor, .. } => self.node_is_within(id, *anchor),
+                    PaintFilter::TextOnly => false,
+                    PaintFilter::All | PaintFilter::Except(_) => true,
+                }
+        });
 
-        if let Some(bg_color) = background_color {
+        if paints_canvas_background && let Some(bg_color) = background_color {
             let bg_color = bg_color.as_srgb_color();
             let rect = Rect::from_origin_size(
                 (self.initial_x, self.initial_y),
@@ -419,6 +488,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let options = TextPaintOptions {
                     scale: self.scale,
                     brush_override: Some(Color::BLACK),
+                    decorations: true,
                 };
                 let context = &mut self.draw_text_context.borrow_mut();
                 let truncation = layout.truncation.as_deref();
@@ -431,6 +501,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     node.id,
                     truncation,
                     context,
+                    None,
                 );
                 if let Some(truncation) = truncation {
                     crate::text::draw_ellipses(
@@ -442,6 +513,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         options,
                         node.id,
                         context,
+                        None,
                     );
                 }
             }
@@ -476,6 +548,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         parent_style_transform: Affine,
         clip_rect: Rect,
     ) {
+        if self.skips_subtree(node_id) {
+            return;
+        }
         let node = &self.dom.as_ref().tree()[node_id];
 
         // Only draw elements with a style
@@ -606,6 +681,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             clip_rect
         };
 
+        if self.probe_nodes.contains(&node_id) {
+            self.painted.borrow_mut().push(PaintedNode {
+                node: node_id,
+                transform: screen_transform,
+                border_box: screen_transform.transform_rect_bbox(border_box),
+                clip: child_clip_rect,
+            });
+        }
+        let paints_own = self.paints_own_content(node_id);
+        let text_only = self.filter.text_only();
+
         // Compute clip-path (if any) and wrap all rendering in a clip layer
         let clip_path_shape = cx.clip_path_shape();
         let has_clip_path = clip_path_shape.is_some();
@@ -652,9 +738,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         let paints_own_box = !node.is_inline_with_only_block_children();
 
-        cx.draw_outline(scene);
-        if paints_own_box {
-            cx.draw_outset_box_shadow(scene);
+        if paints_own && !text_only {
+            cx.draw_outline(scene);
+            if paints_own_box {
+                cx.draw_outset_box_shadow(scene);
+            }
         }
 
         // clip-path clip ayer
@@ -711,16 +799,18 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     filter,
                     backdrop_filter,
                     |scene| {
-                        if paints_own_box {
-                            cx.draw_background(scene);
-                            cx.draw_inset_box_shadow(scene);
+                        if paints_own && !text_only {
+                            if paints_own_box {
+                                cx.draw_background(scene);
+                                cx.draw_inset_box_shadow(scene);
+                            }
+                            cx.draw_table_row_backgrounds(scene);
+                            cx.draw_table_borders(scene);
+                            if paints_own_box {
+                                cx.draw_border(scene);
+                            }
+                            cx.stroke_devtools(scene);
                         }
-                        cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
-                        if paints_own_box {
-                            cx.draw_border(scene);
-                        }
-                        cx.stroke_devtools(scene);
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
@@ -747,16 +837,27 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 };
 
                                 cx.transform = self.scrolled_transform(node, cx.transform);
-                                cx.draw_image(scene);
-                                #[cfg(feature = "svg")]
-                                cx.draw_svg(scene);
-                                #[cfg(feature = "custom-widget")]
-                                cx.draw_custom_widget(scene);
-                                cx.draw_sub_document(scene);
-                                cx.draw_input(scene);
-                                cx.draw_text_input_text(scene, content_position);
-                                cx.draw_inline_layout(scene, content_position);
-                                cx.draw_marker(scene, content_position);
+                                if text_only {
+                                    cx.draw_text_input_text(scene, content_position, true);
+                                    cx.draw_inline_layout(scene, content_position, true);
+                                    cx.draw_marker(scene, content_position, true);
+                                } else {
+                                    if paints_own {
+                                        cx.draw_image(scene);
+                                        #[cfg(feature = "svg")]
+                                        cx.draw_svg(scene);
+                                        #[cfg(feature = "custom-widget")]
+                                        cx.draw_custom_widget(scene);
+                                        cx.draw_sub_document(scene);
+                                        cx.draw_input(scene);
+                                        cx.draw_text_input_text(scene, content_position, false);
+                                        cx.draw_marker(scene, content_position, false);
+                                    }
+                                    if paints_own || matches!(self.filter, PaintFilter::Only { .. })
+                                    {
+                                        cx.draw_inline_layout(scene, content_position, false);
+                                    }
+                                }
                                 cx.draw_children(scene, cx.transform, child_clip_rect);
                             },
                         );
@@ -766,7 +867,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         #[cfg(feature = "scrollbars")]
                         {
                             cx.transform = unscrolled_transform;
-                            cx.draw_scrollbars(scene);
+                            if paints_own && !text_only {
+                                cx.draw_scrollbars(scene);
+                            }
                         }
                     },
                 );
@@ -1039,7 +1142,7 @@ impl ElementCx<'_, '_> {
         }
     }
 
-    fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point, text_only: bool) {
         if self.node.flags.is_inline_root() {
             let text_layout = self.element
                 .inline_layout_data
@@ -1056,34 +1159,41 @@ impl ElementCx<'_, '_> {
             };
             let transform =
                 self.transform * Affine::translate((pos.x * self.scale, pos.y * self.scale));
+            let run_filter = |node_id| self.context.paints_text_run(node_id);
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
             let truncation = text_layout.truncation.as_deref();
-            crate::text::draw_inline_backgrounds(
-                scene,
-                text_layout.layout.lines(),
-                self.context.dom,
-                transform,
-                self.node.id,
-            );
-
-            // Render text selection highlight (if any) using cached selection ranges
-            if let Some(&(sel_start, sel_end)) = self.context.selection_ranges.get(&self.node.id) {
-                crate::text::draw_text_selection(
+            if !text_only {
+                crate::text::draw_inline_backgrounds(
                     scene,
-                    &text_layout.layout,
+                    text_layout.layout.lines(),
+                    self.context.dom,
                     transform,
-                    sel_start,
-                    sel_end,
+                    self.node.id,
+                    Some(&run_filter),
                 );
+
+                // Render text selection highlight (if any) using cached selection ranges
+                if let Some(&(sel_start, sel_end)) =
+                    self.context.selection_ranges.get(&self.node.id)
+                {
+                    crate::text::draw_text_selection(
+                        scene,
+                        &text_layout.layout,
+                        transform,
+                        sel_start,
+                        sel_end,
+                    );
+                }
             }
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             let options = TextPaintOptions {
                 scale: self.scale,
-                brush_override: None,
+                brush_override: text_only.then_some(Color::BLACK),
+                decorations: !text_only,
             };
             crate::text::stroke_text(
                 scene,
@@ -1094,6 +1204,7 @@ impl ElementCx<'_, '_> {
                 self.node.id,
                 truncation,
                 &mut draw_text_context,
+                Some(&run_filter),
             );
             if let Some(truncation) = truncation {
                 crate::text::draw_ellipses(
@@ -1105,12 +1216,13 @@ impl ElementCx<'_, '_> {
                     options,
                     self.node.id,
                     &mut draw_text_context,
+                    Some(&run_filter),
                 );
             }
         }
     }
 
-    fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point, text_only: bool) {
         // Render the text in text inputs
         if let Some(input_data) = self.text_input {
             // For single-line inputs, add an offset to vertically center the text input layout
@@ -1145,15 +1257,21 @@ impl ElementCx<'_, '_> {
                     transform,
                     TextPaintOptions {
                         scale: self.scale,
-                        brush_override: Some(placeholder.color.as_srgb_color()),
+                        brush_override: Some(if text_only {
+                            Color::BLACK
+                        } else {
+                            placeholder.color.as_srgb_color()
+                        }),
+                        decorations: !text_only,
                     },
                     self.node.id,
                     None,
                     &mut self.context.draw_text_context.borrow_mut(),
+                    None,
                 );
             }
 
-            if self.node.is_focussed() {
+            if self.node.is_focussed() && !text_only {
                 // Render selection/caret
                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
                     scene.fill(
@@ -1192,16 +1310,18 @@ impl ElementCx<'_, '_> {
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
-                    brush_override: None,
+                    brush_override: text_only.then_some(Color::BLACK),
+                    decorations: !text_only,
                 },
                 self.node.id,
                 None,
                 &mut draw_text_context,
+                None,
             );
         }
     }
 
-    fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point) {
+    fn draw_marker(&self, scene: &mut impl PaintScene, pos: Point, text_only: bool) {
         if let Some(ListItemLayout {
             marker,
             position: ListItemLayoutPosition::Outside(layout),
@@ -1252,11 +1372,13 @@ impl ElementCx<'_, '_> {
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
-                    brush_override: None,
+                    brush_override: text_only.then_some(Color::BLACK),
+                    decorations: !text_only,
                 },
                 self.node.id,
                 None,
                 &mut draw_text_context,
+                None,
             );
         }
     }
@@ -1537,6 +1659,8 @@ impl ElementCx<'_, '_> {
                 initial_x,
                 initial_y,
                 self.custom_widget_scenes,
+                PaintFilter::All,
+                &[],
             );
             painter.paint_scene(scene);
         }

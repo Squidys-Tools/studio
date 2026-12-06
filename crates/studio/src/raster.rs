@@ -26,13 +26,24 @@ impl Raster {
     }
 }
 
-/// `width`/`height` are CSS px; the output is `width * scale` by `height * scale` device px.
-pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
+pub(crate) struct LoadedDocument {
+    pub document: HtmlDocument,
+    pub layout_ms: u128,
+}
+
+/// Parse a copy, load its asynchronous resources and resolve style and layout once.
+pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -> LoadedDocument {
     let input = std::path::absolute(input).expect("input path");
-    let html = std::fs::read_to_string(&input).unwrap_or_else(|e| panic!("read {}: {e}", input.display()));
-    let base = url::Url::from_file_path(&input).expect("file url").to_string();
+    let html =
+        std::fs::read_to_string(&input).unwrap_or_else(|e| panic!("read {}: {e}", input.display()));
+    let base = url::Url::from_file_path(&input)
+        .expect("file url")
+        .to_string();
     // blitz-net spawns its fetches on the ambient Tokio runtime.
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio");
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio");
     let _guard = runtime.enter();
     let start = Instant::now();
     let net = Arc::new(Provider::new(None));
@@ -58,7 +69,20 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
     }
     document.as_mut().resolve(0.0);
     let layout_ms = start.elapsed().as_millis();
+    LoadedDocument {
+        document,
+        layout_ms,
+    }
+}
 
+/// `width`/`height` are CSS px; the output is `width * scale` by `height * scale` device px.
+pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
+    let pw = (width as f32 * scale) as u32;
+    let ph = (height as f32 * scale) as u32;
+    let LoadedDocument {
+        mut document,
+        layout_ms,
+    } = load_document(input, width, height, scale);
     let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
         |scene| {
             scene.fill(
@@ -74,7 +98,12 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
         pw,
         ph,
     );
-    Raster { rgba, width: pw, height: ph, layout_ms }
+    Raster {
+        rgba,
+        width: pw,
+        height: ph,
+        layout_ms,
+    }
 }
 
 pub fn write_png(raster: &Raster, out: &Path) {
@@ -93,7 +122,12 @@ pub fn run(args: &[String]) {
         std::process::exit(2);
     }
     let start = Instant::now();
-    let raster = render(Path::new(&args[0]), args[2].parse().expect("width"), args[3].parse().expect("height"), args[4].parse().expect("scale"));
+    let raster = render(
+        Path::new(&args[0]),
+        args[2].parse().expect("width"),
+        args[3].parse().expect("height"),
+        args[4].parse().expect("scale"),
+    );
     write_png(&raster, Path::new(&args[1]));
     println!(
         "{{\"layoutMs\":{},\"totalMs\":{},\"width\":{},\"height\":{}}}",

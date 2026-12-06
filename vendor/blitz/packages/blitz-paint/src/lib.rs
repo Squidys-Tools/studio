@@ -19,6 +19,7 @@ use std::collections::HashMap;
 
 use anyrender::{PaintScene, Scene};
 use blitz_dom::{BaseDocument, NodeId, util::Color};
+use kurbo::{Affine, Rect};
 use render::BlitzDomPainter;
 
 const FONT_EMBOLDEN_ENABLED: bool = cfg!(any(
@@ -32,6 +33,42 @@ const SELECTION_COLOR: Color = Color::from_rgb8(180, 213, 255);
 
 /// Pre-computed `Scene`s for each CustomWidget, keyed by `(document id, node id)`
 type CustomWidgetSceneMap = HashMap<(usize, NodeId), Scene>;
+
+/// Which part of the paint tree a pass paints.
+///
+/// The node lists are small enough that linear membership tests beat building a set for
+/// every layer. `Only` still walks ancestors so their transforms, clips and opacity apply,
+/// but suppresses their own painting.
+#[derive(Clone, Debug, Default)]
+pub enum PaintFilter {
+    /// The normal, complete paint.
+    #[default]
+    All,
+    /// Paint everything except these nodes and their subtrees.
+    Except(Vec<NodeId>),
+    /// Paint `anchor`'s subtree. `others` are nested or sibling anchors whose subtrees
+    /// must stay out of this layer.
+    Only { anchor: NodeId, others: Vec<NodeId> },
+    /// Paint glyph coverage and nothing else.
+    TextOnly,
+}
+
+impl PaintFilter {
+    pub(crate) fn text_only(&self) -> bool {
+        matches!(self, Self::TextOnly)
+    }
+}
+
+/// Geometry recorded while painting a probed node, in device pixels in scene coordinates.
+#[derive(Clone, Copy, Debug)]
+pub struct PaintedNode {
+    pub node: NodeId,
+    /// The transform applied to the node's local device-pixel geometry.
+    pub transform: Affine,
+    pub border_box: Rect,
+    /// The tightest clip ancestors and the node's own overflow clip apply to its subtree.
+    pub clip: Rect,
+}
 
 /// Paint a [`blitz_dom::BaseDocument`] by pushing drawing commands into
 /// an impl [`anyrender::PaintScene`].
@@ -51,6 +88,33 @@ pub fn paint_scene(
     x_offset: u32,
     y_offset: u32,
 ) {
+    paint_scene_filtered(
+        scene,
+        doc,
+        scale,
+        width,
+        height,
+        x_offset,
+        y_offset,
+        PaintFilter::All,
+        &[],
+    );
+}
+
+/// Like [`paint_scene`], with a layer filter. Returns geometry for `probe_nodes` in the
+/// order the paint walk reached them.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_scene_filtered(
+    scene: &mut impl PaintScene,
+    doc: &mut BaseDocument,
+    scale: f64,
+    width: u32,
+    height: u32,
+    x_offset: u32,
+    y_offset: u32,
+    filter: PaintFilter,
+    probe_nodes: &[NodeId],
+) -> Vec<PaintedNode> {
     // Run `.paint()` on every custom widget in the document (and all subdocuments) ahead of time.
     // This helps us avoid borrow-checker issues as we recurse down the tree (`.paint()` require `&mut self`).
     //
@@ -68,8 +132,11 @@ pub fn paint_scene(
         x_offset as f64,
         y_offset as f64,
         &custom_widget_scenes,
+        filter,
+        probe_nodes,
     );
     generator.paint_scene(scene);
+    generator.painted_nodes()
 
     // println!(
     //     "Rendered using {} clips (depth: {}) (wanted: {})",

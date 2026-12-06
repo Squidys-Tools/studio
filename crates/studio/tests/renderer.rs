@@ -141,3 +141,113 @@ fn input_values_follow_text_align() {
     assert_eq!(count(&r, 0, 120, 40, 160, dark), 0, "end: nothing at the left");
     assert!(count(&r, 160, 120, 220, 160, dark) > 0, "end: at the right");
 }
+
+fn copy_fixture(name: &str, w: u32, h: u32) -> studio::copy::CopyRender {
+    studio::copy::render(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/renderer").join(name), w, h, 1.0)
+}
+
+fn anchor<'a>(copy: &'a studio::copy::CopyRender, name: &str) -> &'a studio::copy::AnchorLayer {
+    copy.anchors.iter().find(|a| a.name == name).expect(name)
+}
+
+fn id_at(copy: &studio::copy::CopyRender, x: u32, y: u32) -> u16 {
+    copy.ids[(y * copy.width + x) as usize]
+}
+
+fn composed_pixel(copy: &studio::copy::CopyRender, x: u32, y: u32) -> [u8; 4] {
+    let mut out = copy.base.pixel(x, y);
+    for layer in &copy.anchors {
+        let src = layer.raster.pixel(x, y);
+        let sa = src[3] as u16;
+        for c in 0..3 {
+            out[c] = (src[c] as u16 + (out[c] as u16 * (255 - sa) + 127) / 255).min(255) as u8;
+        }
+        out[3] = (sa + (out[3] as u16 * (255 - sa) + 127) / 255).min(255) as u8;
+    }
+    out
+}
+
+#[test]
+fn copy_layers_partition_identify_and_compose() {
+    let copy = copy_fixture("copy-layers.html", 180, 100);
+    assert_eq!(copy.anchors.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["card", "badge"]);
+    let card = anchor(&copy, "card");
+    let badge = anchor(&copy, "badge");
+    assert_eq!(card.border_box, [80.0, 15.0, 140.0, 45.0]);
+
+    // The card's transformed ancestor also has opacity: its layer is premultiplied alpha.
+    let (x, y) = (135, 35);
+    assert!(near(copy.color.pixel(x, y), [90, 90, 230]), "color: {:?}", copy.color.pixel(x, y));
+    assert!(near(copy.base.pixel(x, y), [255, 255, 255]), "base omits the anchor: {:?}", copy.base.pixel(x, y));
+    assert!(near(card.raster.pixel(x, y), [39, 39, 179]), "premultiplied card: {:?}", card.raster.pixel(x, y));
+    assert!(card.raster.pixel(x, y)[3].abs_diff(204) <= 2, "ancestor opacity: {:?}", card.raster.pixel(x, y));
+    assert_eq!(card.raster.pixel(5, 5), [0, 0, 0, 0], "transparent elsewhere");
+
+    let (bx, by) = (125, 85);
+    assert!(near(badge.raster.pixel(bx, by), [48, 160, 48]), "badge: {:?}", badge.raster.pixel(bx, by));
+    assert_eq!(copy.base.pixel(bx, by), [255, 255, 255, 255]);
+    assert_eq!(id_at(&copy, x, y), card.id);
+    assert_eq!(id_at(&copy, bx, by), badge.id);
+    assert_eq!(id_at(&copy, 5, 5), 0);
+
+    assert!(copy.text[(20 * copy.width + 82) as usize] > 0, "glyph coverage");
+    assert_eq!(copy.text[(y * copy.width + x) as usize], 0, "no coverage away from glyphs");
+
+    for (x, y) in [(x, y), (bx, by), (20, 15), (5, 5)] {
+        let expected = copy.color.pixel(x, y);
+        let actual = composed_pixel(&copy, x, y);
+        for c in 0..4 {
+            assert!(actual[c].abs_diff(expected[c]) <= 2, "compose at {x},{y}: {actual:?} != {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn copy_nested_and_clipped_anchors() {
+    let copy = copy_fixture("copy-nested.html", 160, 160);
+    let outer = anchor(&copy, "outer");
+    let inner = anchor(&copy, "inner");
+    let inside = anchor(&copy, "inside");
+
+    // Nested anchors are separate layers: the outer layer keeps its own background under the
+    // cut-out inner anchor, and the inner layer paints only the inner box.
+    assert!(near(outer.raster.pixel(95, 55), [48, 48, 224]), "outer under inner: {:?}", outer.raster.pixel(95, 55));
+    assert!(near(inner.raster.pixel(95, 55), [48, 160, 48]), "inner: {:?}", inner.raster.pixel(95, 55));
+    assert_eq!(inner.raster.pixel(20, 20), [0, 0, 0, 0]);
+    assert_eq!(copy.base.pixel(20, 20), [255, 255, 255, 255]);
+    assert_eq!(id_at(&copy, 95, 55), inner.id);
+    assert_eq!(id_at(&copy, 20, 20), outer.id);
+
+    assert_eq!(inside.border_box, [10.0, 110.0, 90.0, 130.0]);
+    assert_eq!(inside.clip, [10.0, 110.0, 50.0, 140.0]);
+    assert!(near(inside.raster.pixel(45, 115), [224, 144, 0]), "inside clip: {:?}", inside.raster.pixel(45, 115));
+    assert_eq!(inside.raster.pixel(55, 115), [0, 0, 0, 0], "clipped away");
+    assert_eq!(id_at(&copy, 45, 115), inside.id);
+    assert_eq!(id_at(&copy, 55, 115), 0);
+}
+
+#[test]
+fn copy_inline_anchor_filters_glyph_runs() {
+    let copy = copy_fixture("copy-inline.html", 200, 60);
+    let word = anchor(&copy, "word");
+    let yellow = |p| near(p, [0xe0, 0x90, 0x00]);
+    let red = |p| near(p, [0xe0, 0x30, 0x30]);
+    let all = |r: &Raster, f: fn([u8; 4]) -> bool| count(r, 0, 0, copy.width, copy.height, f);
+
+    assert_eq!(all(&copy.base, yellow), 0, "base removes the inline background");
+    assert_eq!(all(&copy.base, red), 0, "base removes the inline glyphs");
+    assert!(all(&copy.base, dark) > 0, "base keeps the unanchored words");
+    assert!(all(&word.raster, yellow) > 0, "anchor keeps the inline background");
+    assert!(all(&word.raster, red) > 0, "anchor keeps the inline glyphs");
+    assert_eq!(word.raster.pixel(20, 17), [0, 0, 0, 0], "before is not in the anchor");
+    assert_eq!(word.raster.pixel(120, 17), [0, 0, 0, 0], "after is not in the anchor");
+
+    let x = word.border_box[0] as u32 + 1;
+    let y = word.border_box[1] as u32 + 1;
+    assert_eq!(id_at(&copy, x, y), word.id);
+    let expected = copy.color.pixel(x, y);
+    let actual = composed_pixel(&copy, x, y);
+    for c in 0..4 {
+        assert!(actual[c].abs_diff(expected[c]) <= 2, "compose at {x},{y}: {actual:?} != {expected:?}");
+    }
+}
