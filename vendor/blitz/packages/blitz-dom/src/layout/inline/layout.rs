@@ -1404,8 +1404,8 @@ impl LayoutPassState<'_> {
 
 impl LayoutPassState<'_> {
     /// How paint truncates the lines of `layout`: `line-clamp` keeps `clamped_lines` lines, and
-    /// `text-overflow: ellipsis` shortens the lines that overflow `max_x` (the end of the content
-    /// box) when the box clips its inline overflow (`clips_inline`).
+    /// `text-overflow` shortens the lines that overflow the content box (`0..max_x`) when the box
+    /// clips its inline overflow (`clips_inline`).
     fn compute_truncation(
         &mut self,
         node_id: NodeId,
@@ -1415,68 +1415,89 @@ impl LayoutPassState<'_> {
         clips_inline: bool,
     ) -> Option<Box<Truncation>> {
         let styles = self.nodes[node_id].primary_styles()?;
-        let text_overflow = clips_inline
-            && matches!(
-                styles.get_text().text_overflow.second,
-                TextOverflowSide::Ellipsis
-            );
-        let line_count = clamped_lines.unwrap_or(layout.len());
         let rtl = layout.is_rtl();
-        // The last line a clamp keeps ends with an ellipsis even when it fits.
-        let ellipsis_lines: Vec<usize> = layout
+        // One value is the end side's (the left in RTL); two are the left and right sides'.
+        let text_overflow = &styles.get_text().text_overflow;
+        let side = if rtl && !text_overflow.sides_are_logical {
+            &text_overflow.first
+        } else {
+            &text_overflow.second
+        };
+        let overflow_marker = match side {
+            _ if !clips_inline => None,
+            TextOverflowSide::Clip => None,
+            TextOverflowSide::Ellipsis => Some("\u{2026}".to_string()),
+            TextOverflowSide::String(string) => Some(string.as_ref().to_string()),
+        };
+        let line_count = clamped_lines.unwrap_or(layout.len());
+        // An overflowing line ends with the `text-overflow` marker, and the last line a clamp
+        // keeps ends with an ellipsis even when it fits.
+        let marked_lines: Vec<(usize, &str)> = layout
             .lines()
             .take(line_count)
             .enumerate()
-            .filter(|(index, line)| {
-                let (start, end) = content_span(line, rtl);
-                Some(index + 1) == clamped_lines
-                    || (text_overflow
-                        && (start < -ELLIPSIS_TOLERANCE || end > max_x + ELLIPSIS_TOLERANCE))
+            .filter_map(|(index, line)| {
+                let (start, end) = content_span(&line, rtl);
+                let overflows = start < -ELLIPSIS_TOLERANCE || end > max_x + ELLIPSIS_TOLERANCE;
+                let marker = overflow_marker.as_deref().filter(|_| overflows);
+                let marker = marker.or((Some(index + 1) == clamped_lines).then_some("\u{2026}"));
+                Some((index, marker?))
             })
-            .map(|(index, _)| index)
             .collect();
-        if ellipsis_lines.is_empty() && clamped_lines.is_none() {
+        if marked_lines.is_empty() && clamped_lines.is_none() {
             return None;
         }
 
-        // The ellipsis takes the style of the block container, as in Chromium.
+        // Markers take the style of the block container, as in Chromium.
         let parley_style = stylo_to_parley::style(node_id, &styles);
         drop(styles);
         let doc = &mut *self.doc;
         let mut font_ctx = doc.font_ctx.lock().unwrap();
-        let mut builder =
-            doc.layout_ctx
-                .tree_builder(&mut font_ctx, layout.scale(), true, &parley_style);
-        builder.push_text("\u{2026}");
-        let mut ellipsis = builder.build().0;
-        ellipsis.break_all_lines(None);
-
-        let width = ellipsis.full_width();
-        let lines = ellipsis_lines
-            .into_iter()
-            .filter_map(|index| {
-                let line = layout.get(index)?;
-                Some(if rtl {
-                    let cut_x = ellipsis_cut_rtl(&line, width);
-                    TruncatedLine {
-                        index,
-                        kept: cut_x..f32::INFINITY,
-                        ellipsis_x: cut_x - width,
-                    }
-                } else {
-                    let cut_x = ellipsis_cut(&line, max_x - width);
-                    TruncatedLine {
-                        index,
-                        kept: f32::NEG_INFINITY..cut_x,
-                        ellipsis_x: cut_x,
-                    }
-                })
-            })
-            .collect();
+        let mut markers: Vec<(&str, parley::Layout<TextBrush>)> = Vec::new();
+        let mut lines = Vec::new();
+        for (index, text) in marked_lines {
+            let Some(line) = layout.get(index) else {
+                continue;
+            };
+            let marker = match markers.iter().position(|(t, _)| *t == text) {
+                Some(marker) => marker,
+                None => {
+                    let mut builder = doc.layout_ctx.tree_builder(
+                        &mut font_ctx,
+                        layout.scale(),
+                        true,
+                        &parley_style,
+                    );
+                    builder.push_text(text);
+                    let mut marker_layout = builder.build().0;
+                    marker_layout.break_all_lines(None);
+                    markers.push((text, marker_layout));
+                    markers.len() - 1
+                }
+            };
+            let width = markers[marker].1.full_width();
+            lines.push(if rtl {
+                let cut_x = ellipsis_cut_rtl(&line, width);
+                TruncatedLine {
+                    index,
+                    kept: cut_x..f32::INFINITY,
+                    marker_x: cut_x - width,
+                    marker,
+                }
+            } else {
+                let cut_x = ellipsis_cut(&line, max_x - width);
+                TruncatedLine {
+                    index,
+                    kept: f32::NEG_INFINITY..cut_x,
+                    marker_x: cut_x,
+                    marker,
+                }
+            });
+        }
         Some(Box::new(Truncation {
             line_count,
             lines,
-            ellipsis,
+            markers: markers.into_iter().map(|(_, layout)| layout).collect(),
         }))
     }
 }

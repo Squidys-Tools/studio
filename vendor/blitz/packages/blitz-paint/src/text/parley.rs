@@ -330,7 +330,7 @@ pub(crate) fn stroke_text<'a>(
     }
 }
 
-/// Draw the ellipses of `truncation`, on the baselines of the lines of `layout` they end.
+/// Draw the markers of `truncation`, on the baselines of the lines of `layout` they end.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_ellipses(
     scene: &mut impl PaintScene,
@@ -342,21 +342,19 @@ pub(crate) fn draw_ellipses(
     inline_root_id: NodeId,
     context: &mut DrawTextContext,
 ) {
-    let Some(ellipsis_line) = truncation.ellipsis.lines().next() else {
-        return;
-    };
-    let ellipsis_baseline = ellipsis_line.metrics().baseline;
     for truncated in &truncation.lines {
-        let Some(line) = layout.get(truncated.index) else {
+        let marker = &truncation.markers[truncated.marker];
+        let (Some(line), Some(marker_line)) = (layout.get(truncated.index), marker.lines().next())
+        else {
             continue;
         };
         let offset = (
-            truncated.ellipsis_x as f64,
-            (line.metrics().baseline - ellipsis_baseline) as f64,
+            truncated.marker_x as f64,
+            (line.metrics().baseline - marker_line.metrics().baseline) as f64,
         );
         stroke_text(
             scene,
-            truncation.ellipsis.lines(),
+            marker.lines(),
             doc,
             transform * Affine::translate(offset),
             options,

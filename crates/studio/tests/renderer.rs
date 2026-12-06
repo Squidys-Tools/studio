@@ -56,6 +56,21 @@ fn text_overflow_ellipsis_rtl() {
 }
 
 #[test]
+fn text_overflow_strings() {
+    // "--" sits at mid-height, an ellipsis on the baseline. One value is the end side's; two
+    // values are the left and right sides' (Chromium drops the two-value form, Firefox keeps it).
+    let r = fixture("text-overflow-string.html", 120, 150);
+    for (what, x0, y) in [("string", 76, 0), ("two values, ltr", 76, 40), ("two values, rtl", 0, 80)] {
+        assert!(count(&r, x0, y + 11, x0 + 24, y + 16, dark) > 0, "{what}: dashes");
+        assert_eq!(count(&r, x0, y + 17, x0 + 24, y + 21, dark), 0, "{what}: nothing on the baseline");
+        assert_eq!(count(&r, x0, y + 2, x0 + 24, y + 9, dark), 0, "{what}: no glyph tops");
+    }
+    // A clamp line that fits still ends in an ellipsis.
+    assert!(count(&r, 76, 136, 100, 140, dark) > 0, "clamp: dots");
+    assert_eq!(count(&r, 78, 128, 100, 135, dark), 0, "clamp: no dashes");
+}
+
+#[test]
 fn line_clamp_limits_lines() {
     let r = fixture("line-clamp.html", 220, 100);
     let red = |p| near(p, [0xe0, 0x30, 0x30]);

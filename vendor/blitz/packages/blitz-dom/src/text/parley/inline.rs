@@ -46,10 +46,11 @@ pub struct TextLayout {
 pub struct Truncation {
     /// The number of lines painted: lines past a `line-clamp` are hidden.
     pub line_count: usize,
-    /// Lines whose glyphs outside `kept` are hidden, with the ellipsis painted at `ellipsis_x`.
+    /// Lines whose glyphs outside `kept` are hidden, with a marker painted at `marker_x`.
     pub lines: Vec<TruncatedLine>,
-    /// "…" in the inline root's style, laid out as a single line.
-    pub ellipsis: parley::Layout<TextBrush>,
+    /// The markers that end lines ("…" or a `text-overflow` string), each laid out as a single
+    /// line in the inline root's style.
+    pub markers: Vec<parley::Layout<TextBrush>>,
 }
 
 #[derive(Clone)]
@@ -57,7 +58,9 @@ pub struct TruncatedLine {
     pub index: usize,
     /// The x range of the glyphs that stay: an LTR line is cut at its right, an RTL one at its left.
     pub kept: std::ops::Range<f32>,
-    pub ellipsis_x: f32,
+    pub marker_x: f32,
+    /// The index of the line's marker in `Truncation::markers`.
+    pub marker: usize,
 }
 
 impl Truncation {
