@@ -943,7 +943,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     };
 
     text_input_data.set_scale(doc.viewport.scale());
-    text_input_data.set_wrap_width(None);
+    text_input_data.set_width(None);
     text_input_data.placeholder = placeholder;
     let editor = &mut text_input_data.editor;
 
@@ -961,7 +961,11 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     styles.insert(StyleProperty::LetterSpacing(parley_style.letter_spacing));
     styles.insert(StyleProperty::WordBreak(parley_style.word_break));
     styles.insert(StyleProperty::OverflowWrap(parley_style.overflow_wrap));
-    styles.insert(StyleProperty::TextWrapMode(parley_style.text_wrap_mode));
+    styles.insert(StyleProperty::TextWrapMode(if is_multiline {
+        parley_style.text_wrap_mode
+    } else {
+        parley::TextWrapMode::NoWrap
+    }));
     styles.insert(StyleProperty::WhiteSpaceCollapse(
         parley_style.white_space_collapse,
     ));

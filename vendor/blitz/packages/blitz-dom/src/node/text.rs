@@ -19,7 +19,9 @@ pub enum GeneratedTextInputEvent {
 pub struct TextInputData {
     /// A parley TextEditor instance
     pub editor: Box<parley::PlainEditor<TextBrush>>,
-    wrap_width: Option<f32>,
+    /// The width handed to the editor in CSS pixels. A textarea wraps to it; a single-line
+    /// input's text does not wrap, so the width only aligns it.
+    width: Option<f32>,
     /// The width of the content box in CSS pixels, once layout has sized it.
     content_width: Option<f32>,
     /// Whether the input is a singleline or multiline input
@@ -60,7 +62,7 @@ impl TextInputData {
         let editor = Box::new(parley::PlainEditor::new(16.0));
         Self {
             editor,
-            wrap_width: None,
+            width: None,
             content_width: None,
             is_multiline,
             scroll_offset: 0.0,
@@ -93,25 +95,23 @@ impl TextInputData {
 
     pub(crate) fn set_scale(&mut self, scale: f32) {
         self.editor.set_scale(scale);
-        if let Some(width) = self.wrap_width {
+        if let Some(width) = self.width {
             self.editor.set_width(Some(width * scale));
         }
     }
 
-    /// Sets the editor's wrap width in CSS pixels.
-    pub(crate) fn set_wrap_width(&mut self, width: Option<f32>) {
-        self.wrap_width = width;
+    /// Sets the editor's width in CSS pixels.
+    pub(crate) fn set_width(&mut self, width: Option<f32>) {
+        self.width = width;
         self.editor
             .set_width(width.map(|width| width * self.editor.get_scale()));
     }
 
-    /// Sets the width of the content box in CSS pixels: a textarea wraps its text to it, and the
-    /// placeholder is aligned in it.
+    /// Sets the width of the content box in CSS pixels: a textarea wraps its text to it, and a
+    /// single-line input aligns its value and placeholder in it.
     pub(crate) fn set_content_width(&mut self, width: f32) {
         self.content_width = Some(width);
-        if self.is_multiline {
-            self.set_wrap_width(Some(width));
-        }
+        self.set_width(Some(width));
     }
 
     /// Returns the CSS-pixel offset that centers a single line in the content box.

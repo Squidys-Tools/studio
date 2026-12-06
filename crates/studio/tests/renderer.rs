@@ -131,3 +131,13 @@ fn placeholders_paint() {
     assert_eq!(count(&r, 0, 180, 100, 220, grey), 0, "RTL placeholder: nothing at the left");
     assert!(count(&r, 130, 180, 200, 220, grey) > 0, "RTL placeholder: at the right");
 }
+
+#[test]
+fn input_values_follow_text_align() {
+    let r = fixture("input-align.html", 220, 180);
+    assert!(count(&r, 0, 0, 40, 40, dark) > 0, "start: at the left");
+    assert_eq!(count(&r, 0, 60, 40, 100, dark), 0, "centred: nothing at the left");
+    assert!(count(&r, 70, 60, 150, 100, dark) > 0, "centred: in the middle");
+    assert_eq!(count(&r, 0, 120, 40, 160, dark), 0, "end: nothing at the left");
+    assert!(count(&r, 160, 120, 220, 160, dark) > 0, "end: at the right");
+}

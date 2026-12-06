@@ -261,7 +261,7 @@ impl LayoutPassState<'_> {
     }
 
     /// Hands a text control the width of its content box once layout has sized it: a textarea
-    /// wraps its text to it, and a single-line input aligns its placeholder in it.
+    /// wraps its text to it, and a single-line input aligns its value and placeholder in it.
     fn set_text_input_content_width(
         &mut self,
         node_id: NodeId,
