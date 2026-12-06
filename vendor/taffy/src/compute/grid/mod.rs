@@ -133,6 +133,14 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
         Size::NONE
     };
 
+    // css-sizing-4: as in block layout, a known size in one axis transfers through
+    // `aspect-ratio` to the other (e.g. a stretched width gives an auto height).
+    let derived_known_dimensions = {
+        let derived = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
+        Size { width: known_dimensions.width.or(derived.width), height: known_dimensions.height.or(derived.height) }
+    };
+    let known_dimensions = derived_known_dimensions;
+
     // Scrollbar gutters are reserved when the `overflow` property is set to `Overflow::Scroll`.
     // However, the axis are switched (transposed) because a node that scrolls vertically needs
     // *horizontal* space to be reserved for a scrollbar
@@ -474,7 +482,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     debug_log!(dbg: rows.iter().map(|track| track.base_size).collect::<Vec<_>>());
 
     // 6. Compute container size
-    let resolved_style_size = known_dimensions.or(preferred_size);
+    let resolved_style_size = outer_node_size;
     let mut container_border_box = Size {
         width: resolved_style_size
             .get(AbstractAxis::Inline)
