@@ -298,7 +298,9 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Lang(_) => false,
             NonTSPseudoClass::CustomState(_) => false,
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
-            NonTSPseudoClass::PlaceholderShown => false,
+            NonTSPseudoClass::PlaceholderShown => {
+                self.state().contains(ElementState::PLACEHOLDER_SHOWN)
+            }
             NonTSPseudoClass::ReadWrite => false,
             NonTSPseudoClass::ReadOnly => false,
             NonTSPseudoClass::ServoNonZeroBorder => false,
@@ -480,7 +482,11 @@ impl<'a> TElement for BlitzNode<'a> {
     }
 
     fn state(&self) -> ElementState {
-        *self.element_state()
+        let mut state = *self.element_state();
+        // Derived from the value rather than stored, and part of the state so that style sharing
+        // tells controls with shown and hidden placeholders apart.
+        state.set(ElementState::PLACEHOLDER_SHOWN, self.is_placeholder_shown());
+        state
     }
 
     fn has_part_attr(&self) -> bool {

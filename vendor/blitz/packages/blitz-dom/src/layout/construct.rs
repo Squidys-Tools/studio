@@ -23,7 +23,7 @@ use crate::{
     layout::damage::{
         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
     },
-    node::{NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
+    node::{NodeFlags, NodeKind, Placeholder, SpecialElementData, TextInputData, TextLayout},
     qual_name,
     text::parley::stylo_to_parley,
     traversal::iter_children_and_pseudos,
@@ -921,6 +921,8 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     } else {
         node.attr(local_name!("value")).unwrap_or("").to_string()
     };
+    let placeholder = placeholder(doc, input_element_id, alignment);
+    let node = &mut doc.nodes[input_element_id];
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
@@ -942,6 +944,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
 
     text_input_data.set_scale(doc.viewport.scale());
     text_input_data.set_wrap_width(None);
+    text_input_data.placeholder = placeholder;
     let editor = &mut text_input_data.editor;
 
     let styles = editor.edit_styles();
@@ -969,8 +972,47 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
     // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
     // layout knows its width.
     if !is_multiline {
-        editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+        text_input_data.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
     }
+}
+
+/// The `placeholder` of a text control, in its `::placeholder` style.
+fn placeholder(
+    doc: &BaseDocument,
+    node_id: NodeId,
+    alignment: parley::Alignment,
+) -> Option<Box<Placeholder>> {
+    use style::selector_parser::PseudoElement;
+    use style::stylist::RuleInclusion;
+
+    let node = &doc.nodes[node_id];
+    let text = node
+        .attr(local_name!("placeholder"))
+        .filter(|text| !text.is_empty())?
+        // Line breaks are stripped from the placeholder (HTML § 4.10.5.1.18).
+        .replace(['\n', '\r'], "");
+    let primary = node.primary_styles()?;
+    let read_guard = doc.guard.read();
+    let guards = StylesheetGuards::same(&read_guard);
+    let styles = doc
+        .stylist
+        .lazily_compute_pseudo_element_style(
+            &guards,
+            BlitzNode(node),
+            &PseudoElement::Placeholder,
+            RuleInclusion::All,
+            &primary,
+            false,
+            None,
+        )
+        .unwrap_or_else(|| primary.clone());
+    Some(Box::new(Placeholder {
+        text,
+        style: stylo_to_parley::style(node_id, &styles),
+        alignment,
+        color: styles.clone_color(),
+        layout: parley::Layout::new(),
+    }))
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {

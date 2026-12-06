@@ -1,6 +1,9 @@
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
-use blitz_dom::{BaseDocument, NodeId, node::TextBrush};
+use blitz_dom::{
+    BaseDocument, NodeId,
+    node::{TextBrush, Truncation},
+};
 use kurbo::{Affine, Rect};
 use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
@@ -80,6 +83,8 @@ pub(crate) fn draw_inline_backgrounds<'a>(
 pub(crate) struct RunRecord {
     pub(crate) fill_color: Color,
     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
+    /// Glyphs at or past this x are hidden by an ellipsis.
+    pub(crate) cut_x: f32,
 }
 
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
@@ -99,6 +104,7 @@ pub(crate) struct TextPaintOptions {
     pub brush_override: Option<Color>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn stroke_text<'a>(
     scene: &mut impl PaintScene,
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
@@ -106,6 +112,7 @@ pub(crate) fn stroke_text<'a>(
     transform: Affine,
     options: TextPaintOptions,
     inline_root_id: NodeId,
+    truncation: Option<&Truncation>,
     context: &mut DrawTextContext,
 ) {
     let TextPaintOptions {
@@ -131,7 +138,11 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
-    for line in lines {
+    let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
+    for (index, line) in lines.take(line_count).enumerate() {
+        let cut_x = truncation
+            .and_then(|t| t.cut_x(index))
+            .unwrap_or(f32::INFINITY);
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -196,7 +207,11 @@ pub(crate) fn stroke_text<'a>(
             run_records.push(RunRecord {
                 fill_color,
                 shadows,
+                cut_x,
             });
+            if glyph_run.offset() >= cut_x {
+                continue;
+            }
 
             // Accumulate this run's contribution to each decorating box on its ancestor
             // path. The decoration is drawn once per box after the whole line has been
@@ -215,7 +230,7 @@ pub(crate) fn stroke_text<'a>(
             };
             let run_node_id = style.brush.id;
             let run_x0 = glyph_run.offset() as f64;
-            let run_x1 = run_x0 + glyph_run.advance() as f64;
+            let run_x1 = (run_x0 + glyph_run.advance() as f64).min(cut_x as f64);
 
             for entry in stack.iter() {
                 if entry.decoration.is_none() {
@@ -280,7 +295,13 @@ pub(crate) fn stroke_text<'a>(
 
         // Pass 3: the glyphs themselves.
         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
+            draw_glyph_run(
+                scene,
+                &glyph_run,
+                record.fill_color,
+                transform,
+                record.cut_x,
+            );
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -309,6 +330,43 @@ pub(crate) fn stroke_text<'a>(
     }
 }
 
+/// Draw the ellipses of `truncation`, on the baselines of the lines of `layout` they end.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_ellipses(
+    scene: &mut impl PaintScene,
+    layout: &Layout<TextBrush>,
+    truncation: &Truncation,
+    doc: &BaseDocument,
+    transform: Affine,
+    options: TextPaintOptions,
+    inline_root_id: NodeId,
+    context: &mut DrawTextContext,
+) {
+    let Some(ellipsis_line) = truncation.ellipsis.lines().next() else {
+        return;
+    };
+    let ellipsis_baseline = ellipsis_line.metrics().baseline;
+    for truncated in &truncation.lines {
+        let Some(line) = layout.get(truncated.index) else {
+            continue;
+        };
+        let offset = (
+            truncated.cut_x as f64,
+            (line.metrics().baseline - ellipsis_baseline) as f64,
+        );
+        stroke_text(
+            scene,
+            truncation.ellipsis.lines(),
+            doc,
+            transform * Affine::translate(offset),
+            options,
+            inline_root_id,
+            None,
+            context,
+        );
+    }
+}
+
 /// The glyph runs of a line, in order (matching the order of the recorded `RunRecord`s).
 pub(crate) fn glyph_runs<'a, 'b>(
     line: &'b Line<'a, TextBrush>,
@@ -319,12 +377,13 @@ pub(crate) fn glyph_runs<'a, 'b>(
     })
 }
 
-/// Draw a glyph run's glyphs in a single colour.
+/// Draw a glyph run's glyphs before `cut_x` in a single colour.
 pub(crate) fn draw_glyph_run(
     scene: &mut impl PaintScene,
     glyph_run: &GlyphRun<'_, TextBrush>,
     color: Color,
     transform: Affine,
+    cut_x: f32,
 ) {
     let run = glyph_run.run();
     let font_size = run.font_size();
@@ -356,11 +415,16 @@ pub(crate) fn draw_glyph_run(
         1.0,
         transform,
         glyph_xform,
-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
-            id: glyph.id as _,
-            x: glyph.x,
-            y: glyph.y,
-        }),
+        // A glyph starts where its cluster does, so a hidden cluster's glyphs start at or after
+        // `cut_x`; the half unit absorbs rounding in the summed advances.
+        glyph_run
+            .positioned_glyphs()
+            .filter(|glyph| glyph.x < cut_x - 0.5)
+            .map(|glyph| anyrender::Glyph {
+                id: glyph.id as _,
+                x: glyph.x,
+                y: glyph.y,
+            }),
         AntiAliasing::Enabled,
     );
 }

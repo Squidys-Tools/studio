@@ -360,7 +360,7 @@ impl LayoutPassState<'_> {
                             .and_then(|el| el.text_input_data_mut())
                         {
                             input.set_wrap_width(Some(content_width));
-                            input.editor.refresh_layout(
+                            input.refresh_layout(
                                 &mut doc.font_ctx.lock().unwrap(),
                                 &mut doc.layout_ctx,
                             );

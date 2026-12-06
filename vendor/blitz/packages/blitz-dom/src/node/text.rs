@@ -32,6 +32,17 @@ pub struct TextInputData {
     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
     pub content_box_subpixel_offset: taffy::Point<f32>,
+    /// The `placeholder` attribute, painted while the value is empty.
+    pub placeholder: Option<Box<Placeholder>>,
+}
+
+/// A text control's `placeholder` text, laid out in its `::placeholder` style.
+pub struct Placeholder {
+    pub(crate) text: String,
+    pub(crate) style: parley::TextStyle<'static, 'static, TextBrush>,
+    pub(crate) alignment: parley::Alignment,
+    pub color: style::color::AbsoluteColor,
+    pub layout: parley::Layout<TextBrush>,
 }
 
 // FIXME: Implement Clone for PlainEditor
@@ -50,7 +61,27 @@ impl TextInputData {
             is_multiline,
             scroll_offset: 0.0,
             content_box_subpixel_offset: taffy::Point::ZERO,
+            placeholder: None,
         }
+    }
+
+    /// Lays out the text, and the placeholder, at the editor's scale and wrap width.
+    pub(crate) fn refresh_layout(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+    ) {
+        self.editor.refresh_layout(font_ctx, layout_ctx);
+        let Some(placeholder) = &mut self.placeholder else {
+            return;
+        };
+        let scale = self.editor.get_scale();
+        let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &placeholder.style);
+        builder.push_text(&placeholder.text);
+        let layout = &mut placeholder.layout;
+        *layout = builder.build().0;
+        layout.set_alignment(placeholder.alignment, parley::AlignmentOptions::default());
+        layout.break_all_lines(self.wrap_width.map(|width| width * scale));
     }
 
     pub(crate) fn set_scale(&mut self, scale: f32) {

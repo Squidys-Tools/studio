@@ -36,6 +36,36 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
+    /// Lines hidden by `line-clamp` or shortened by `text-overflow: ellipsis`. Set by each
+    /// `RunMode::PerformLayout` run of inline layout.
+    pub truncation: Option<Box<Truncation>>,
+}
+
+/// How paint truncates the lines of an inline formatting context (in layout units).
+#[derive(Clone)]
+pub struct Truncation {
+    /// The number of lines painted: lines past a `line-clamp` are hidden.
+    pub line_count: usize,
+    /// Lines whose glyphs from `cut_x` on are hidden, with the ellipsis painted from `cut_x`.
+    pub lines: Vec<TruncatedLine>,
+    /// "…" in the inline root's style, laid out as a single line.
+    pub ellipsis: parley::Layout<TextBrush>,
+}
+
+#[derive(Clone, Copy)]
+pub struct TruncatedLine {
+    pub index: usize,
+    pub cut_x: f32,
+}
+
+impl Truncation {
+    /// Where the glyphs of line `index` are cut off, if they are.
+    pub fn cut_x(&self, index: usize) -> Option<f32> {
+        self.lines
+            .iter()
+            .find(|line| line.index == index)
+            .map(|line| line.cut_x)
+    }
 }
 
 impl TextLayout {

@@ -901,6 +901,36 @@ impl Node {
         self.element_data_mut().and_then(|el| el.sub_doc_data_mut())
     }
 
+    /// Whether this is a text control showing its `placeholder`, which it does while its value
+    /// is empty (`:placeholder-shown`).
+    pub fn is_placeholder_shown(&self) -> bool {
+        let Some(element) = self.element_data() else {
+            return false;
+        };
+        if element
+            .attr(local_name!("placeholder"))
+            .is_none_or(str::is_empty)
+        {
+            return false;
+        }
+        if let Some(input) = element.text_input_data() {
+            return input.placeholder.is_some() && input.editor.raw_text().is_empty();
+        }
+        // Before layout creates the editor, the value is still the markup's.
+        match element.name.local {
+            local_name!("textarea") => self.text_content().is_empty(),
+            local_name!("input") => {
+                matches!(
+                    element.attr(local_name!("type")),
+                    None | Some(
+                        "text" | "password" | "email" | "number" | "search" | "tel" | "url"
+                    )
+                ) && element.attr(local_name!("value")).is_none_or(str::is_empty)
+            }
+            _ => false,
+        }
+    }
+
     pub fn text_input_v_centering_offset(&self) -> f64 {
         self.element_data()
             .and_then(|el| el.text_input_data())

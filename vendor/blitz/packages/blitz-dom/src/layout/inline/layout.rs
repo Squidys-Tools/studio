@@ -1,6 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use parley::{AlignmentOptions, BreakReason, IndentOptions};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
+use style::values::specified::text::TextOverflowSide;
 use style::values::{
     computed::{BaselineSource, CSSPixelLength, Contain},
     generics::text::GenericTextIndent,
@@ -23,7 +24,7 @@ use stylo_taffy::StyleFlags;
 
 use crate::layout::LayoutPassState;
 use crate::layout::resolve_calc_value;
-use crate::node::InlineLayoutBoxKind;
+use crate::node::{InlineLayoutBoxKind, TextBrush, TruncatedLine, Truncation};
 use crate::text::parley::stylo_to_parley;
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
@@ -1010,15 +1011,16 @@ impl LayoutPassState<'_> {
             trailing_empty_line = Some(line_count - 1);
         }
 
+        // Parley doesn't count an empty last line either.
+        let counted_lines = match inline_layout.layout.get(line_count.wrapping_sub(1)) {
+            Some(last_line) if last_line.is_empty() => line_count - 1,
+            _ => trailing_empty_line.unwrap_or(line_count),
+        };
+
         // Parley's height is the sum of the line heights, which misses the space skipped when a
-        // line is moved down past floats, so extend it to the bottom of the last counted line
-        // (Parley doesn't count an empty last line either).
+        // line is moved down past floats, so extend it to the bottom of the last counted line.
         #[cfg(feature = "floats")]
         {
-            let counted_lines = match inline_layout.layout.get(line_count.wrapping_sub(1)) {
-                Some(last_line) if last_line.is_empty() => line_count - 1,
-                _ => trailing_empty_line.unwrap_or(line_count),
-            };
             if has_inline_content
                 && let Some(bottom) = counted_lines
                     .checked_sub(1)
@@ -1027,6 +1029,18 @@ impl LayoutPassState<'_> {
             {
                 height = height.max(bottom as f32);
             }
+        }
+
+        // `line-clamp` ends the content at the bottom of the last line it keeps.
+        let clamped_lines = self.nodes[node_id]
+            .primary_styles()
+            .and_then(|s| {
+                let max_lines = &s.get_box().line_clamp.max_lines;
+                max_lines.lines_value().map(|n| n.0.max(1) as usize)
+            })
+            .filter(|&n| has_inline_content && n < counted_lines);
+        if let Some(last_line) = clamped_lines.and_then(|n| inline_layout.layout.get(n - 1)) {
+            height = last_line.metrics().block_max_coord;
         }
 
         let height = height / scale;
@@ -1301,7 +1315,10 @@ impl LayoutPassState<'_> {
         let first_baseline = exports_baseline
             .then(|| inline_layout.layout.lines().next().map(line_baseline))
             .flatten();
-        let last_line_index = trailing_empty_line.unwrap_or(line_count).checked_sub(1);
+        let last_line_index = clamped_lines
+            .or(trailing_empty_line)
+            .unwrap_or(line_count)
+            .checked_sub(1);
         let last_baseline = exports_baseline
             .then(|| last_line_index.and_then(|i| inline_layout.layout.get(i)))
             .flatten()
@@ -1309,6 +1326,13 @@ impl LayoutPassState<'_> {
 
         if inputs.run_mode == RunMode::PerformLayout {
             inline_layout.span_cb_flags = span_cb_flags;
+            inline_layout.truncation = self.compute_truncation(
+                node_id,
+                &inline_layout.layout,
+                device_width,
+                clamped_lines,
+                overflow.x != Overflow::Visible,
+            );
         }
 
         // Put layout back
@@ -1376,6 +1400,112 @@ impl LayoutPassState<'_> {
             }),
         }
     }
+}
+
+impl LayoutPassState<'_> {
+    /// How paint truncates the lines of `layout`: `line-clamp` keeps `clamped_lines` lines, and
+    /// `text-overflow: ellipsis` shortens the lines that overflow `max_x` (the end of the content
+    /// box) when the box clips its inline overflow (`clips_inline`).
+    fn compute_truncation(
+        &mut self,
+        node_id: NodeId,
+        layout: &parley::Layout<TextBrush>,
+        max_x: f32,
+        clamped_lines: Option<usize>,
+        clips_inline: bool,
+    ) -> Option<Box<Truncation>> {
+        let styles = self.nodes[node_id].primary_styles()?;
+        let text_overflow = clips_inline
+            && matches!(
+                styles.get_text().text_overflow.second,
+                TextOverflowSide::Ellipsis
+            );
+        let line_count = clamped_lines.unwrap_or(layout.len());
+        // The last line a clamp keeps ends with an ellipsis even when it fits.
+        let ellipsis_lines: Vec<usize> = layout
+            .lines()
+            .take(line_count)
+            .enumerate()
+            .filter(|(index, line)| {
+                let metrics = line.metrics();
+                Some(index + 1) == clamped_lines
+                    || (text_overflow
+                        && metrics.offset + metrics.advance - metrics.hanging_advance
+                            > max_x + ELLIPSIS_TOLERANCE)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if ellipsis_lines.is_empty() && clamped_lines.is_none() {
+            return None;
+        }
+
+        // The ellipsis takes the style of the block container, as in Chromium.
+        let parley_style = stylo_to_parley::style(node_id, &styles);
+        drop(styles);
+        let doc = &mut *self.doc;
+        let mut font_ctx = doc.font_ctx.lock().unwrap();
+        let mut builder =
+            doc.layout_ctx
+                .tree_builder(&mut font_ctx, layout.scale(), true, &parley_style);
+        builder.push_text("\u{2026}");
+        let mut ellipsis = builder.build().0;
+        ellipsis.break_all_lines(None);
+
+        // TODO: truncate RTL lines at their left edge.
+        let lines = if layout.is_rtl() {
+            Vec::new()
+        } else {
+            let limit = max_x - ellipsis.full_width();
+            ellipsis_lines
+                .into_iter()
+                .filter_map(|index| {
+                    let cut_x = ellipsis_cut(&layout.get(index)?, limit);
+                    Some(TruncatedLine { index, cut_x })
+                })
+                .collect()
+        };
+        Some(Box::new(Truncation {
+            line_count,
+            lines,
+            ellipsis,
+        }))
+    }
+}
+
+/// Tolerance (in layout units) for content fitting before an ellipsis.
+const ELLIPSIS_TOLERANCE: f32 = 0.01;
+
+/// The end of the clusters (and atomic inlines) at the start of an LTR `line` that end by
+/// `limit`, leaving out the line's trailing white space.
+fn ellipsis_cut(line: &parley::Line<'_, TextBrush>, limit: f32) -> f32 {
+    let metrics = line.metrics();
+    let content_end = metrics.offset + metrics.advance - metrics.hanging_advance;
+    let mut cut = metrics.offset;
+    let fits = |start: f32, end: f32| {
+        start < content_end - ELLIPSIS_TOLERANCE && end <= limit + ELLIPSIS_TOLERANCE
+    };
+    for item in line.items() {
+        match item {
+            parley::PositionedLayoutItem::GlyphRun(glyph_run) => {
+                let mut x = glyph_run.offset();
+                for cluster in glyph_run.run().visual_clusters() {
+                    let end = x + cluster.advance();
+                    if !fits(x, end) {
+                        return cut;
+                    }
+                    cut = end;
+                    x = end;
+                }
+            }
+            parley::PositionedLayoutItem::InlineBox(ibox) => {
+                if !fits(ibox.x, ibox.x + ibox.width) {
+                    return cut;
+                }
+                cut = ibox.x + ibox.width;
+            }
+        }
+    }
+    cut
 }
 
 #[inline(always)]

@@ -415,18 +415,34 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     + layout.block_offset as f64;
                 let text_transform =
                     transform * Affine::translate((x * self.scale, y * self.scale));
+                let options = TextPaintOptions {
+                    scale: self.scale,
+                    brush_override: Some(Color::BLACK),
+                };
+                let context = &mut self.draw_text_context.borrow_mut();
+                let truncation = layout.truncation.as_deref();
                 crate::text::stroke_text(
                     scene,
                     layout.layout.lines(),
                     self.dom,
                     text_transform,
-                    TextPaintOptions {
-                        scale: self.scale,
-                        brush_override: Some(Color::BLACK),
-                    },
+                    options,
                     node.id,
-                    &mut self.draw_text_context.borrow_mut(),
+                    truncation,
+                    context,
                 );
+                if let Some(truncation) = truncation {
+                    crate::text::draw_ellipses(
+                        scene,
+                        &layout.layout,
+                        truncation,
+                        self.dom,
+                        text_transform,
+                        options,
+                        node.id,
+                        context,
+                    );
+                }
             }
         }
         if let Some(children) = &*node.layout_children.borrow() {
@@ -1042,9 +1058,11 @@ impl ElementCx<'_, '_> {
 
             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
             // behind the text and selection highlight.
+            let truncation = text_layout.truncation.as_deref();
+            let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
             crate::text::draw_inline_backgrounds(
                 scene,
-                text_layout.layout.lines(),
+                text_layout.layout.lines().take(line_count),
                 self.context.dom,
                 transform,
                 self.node.id,
@@ -1063,18 +1081,32 @@ impl ElementCx<'_, '_> {
 
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
+            let options = TextPaintOptions {
+                scale: self.scale,
+                brush_override: None,
+            };
             crate::text::stroke_text(
                 scene,
                 text_layout.layout.lines(),
                 self.context.dom,
                 transform,
-                TextPaintOptions {
-                    scale: self.scale,
-                    brush_override: None,
-                },
+                options,
                 self.node.id,
+                truncation,
                 &mut draw_text_context,
             );
+            if let Some(truncation) = truncation {
+                crate::text::draw_ellipses(
+                    scene,
+                    &text_layout.layout,
+                    truncation,
+                    self.context.dom,
+                    transform,
+                    options,
+                    self.node.id,
+                    &mut draw_text_context,
+                );
+            }
         }
     }
 
@@ -1102,6 +1134,24 @@ impl ElementCx<'_, '_> {
 
             let transform = self.transform
                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
+
+            if let Some(placeholder) = &input_data.placeholder
+                && input_data.editor.raw_text().is_empty()
+            {
+                crate::text::stroke_text(
+                    scene,
+                    placeholder.layout.lines(),
+                    self.context.dom,
+                    transform,
+                    TextPaintOptions {
+                        scale: self.scale,
+                        brush_override: Some(placeholder.color.as_srgb_color()),
+                    },
+                    self.node.id,
+                    None,
+                    &mut self.context.draw_text_context.borrow_mut(),
+                );
+            }
 
             if self.node.is_focussed() {
                 // Render selection/caret
@@ -1145,6 +1195,7 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                 },
                 self.node.id,
+                None,
                 &mut draw_text_context,
             );
         }
@@ -1204,6 +1255,7 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                 },
                 self.node.id,
+                None,
                 &mut draw_text_context,
             );
         }
