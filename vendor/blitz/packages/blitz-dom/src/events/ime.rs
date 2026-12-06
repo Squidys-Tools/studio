@@ -4,6 +4,7 @@ use crate::BaseDocument;
 
 pub(crate) fn handle_ime_event(doc: &mut BaseDocument, event: BlitzImeEvent) {
     if let Some(node_id) = doc.focus_node_id {
+        let placeholder_shown = doc.snapshot_before_text_input_edit(node_id);
         let node = &mut doc.nodes[node_id];
         let text_input_data = node
             .data
@@ -15,6 +16,7 @@ pub(crate) fn handle_ime_event(doc: &mut BaseDocument, event: BlitzImeEvent) {
                 &mut doc.layout_ctx,
                 event,
             );
+            doc.restyle_after_text_input_edit(node_id, placeholder_shown);
 
             if let Some(generated_event) = generated_event {
                 doc.apply_generated_text_input_event(node_id, generated_event);

@@ -3073,6 +3073,61 @@ mod test {
     }
 
     #[test]
+    fn placeholder_shown_follows_a_value_set_after_layout() {
+        let input_and_sibling = |value: &'static str| {
+            move |m: &mut DocumentMutator<'_>| {
+                let root_id = m.doc.root_element().id;
+                let attrs = vec![attr("placeholder", "Search"), attr("value", value)];
+                let input = m.create_element(qual_name!("input"), attrs);
+                let sibling = div(m, &[]);
+                m.append_children(root_id, &[input, sibling]);
+                vec![input, sibling]
+            }
+        };
+        let css = "input { display: block; width: 100px } input:placeholder-shown { width: 50px } \
+                   input:placeholder-shown + div { color: red }";
+        check_incremental_restyle(css, input_and_sibling(""), |m, ids| {
+            m.set_attribute(ids[0], qual_name!("value"), "x")
+        });
+        check_incremental_restyle(css, input_and_sibling("x"), |m, ids| {
+            m.set_attribute(ids[0], qual_name!("value"), "")
+        });
+    }
+
+    #[test]
+    fn placeholder_shown_follows_typing() {
+        use crate::Document as _;
+        use blitz_traits::events::{BlitzImeEvent, UiEvent};
+
+        let mut doc = BaseDocument::new(DocumentConfig {
+            viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+            ..Default::default()
+        });
+        doc.add_user_agent_stylesheet(crate::UserAgentStylesheet::parse(
+            "html, div { display: block } input:placeholder-shown + div { color: red }",
+        ));
+        let root_id = doc.root_node().id;
+        let (input, sibling) = {
+            let mut m = doc.mutate();
+            let html = m.create_element(qual_name!("html"), vec![]);
+            let input = m.create_element(qual_name!("input"), vec![attr("placeholder", "Search")]);
+            let sibling = div(&mut m, &[]);
+            m.append_children(html, &[input, sibling]);
+            m.append_children(root_id, &[html]);
+            (input, sibling)
+        };
+        doc.resolve(0.0);
+        let color = |doc: &BaseDocument| doc.resolved_style_value(sibling, "color");
+        assert_eq!(color(&doc), "rgb(255, 0, 0)");
+
+        doc.set_focus_to(input);
+        doc.resolve(0.0);
+        doc.handle_ui_event(UiEvent::Ime(BlitzImeEvent::Commit("x".into())));
+        doc.resolve(0.0);
+        assert_eq!(color(&doc), "rgb(0, 0, 0)", "typing hides the placeholder");
+    }
+
+    #[test]
     fn inserting_at_the_front_restyles_adjacent_sibling_rules() {
         check_incremental_restyle(
             "div + div { color: red } div > div:nth-child(2) { width: 200px }",

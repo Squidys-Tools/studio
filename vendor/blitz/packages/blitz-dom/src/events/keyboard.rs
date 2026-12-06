@@ -58,6 +58,7 @@ pub(crate) fn handle_key_or_input_event(
             return;
         }
 
+        let placeholder_shown = doc.snapshot_before_text_input_edit(node_id);
         let node = &mut doc.nodes[node_id];
         let Some(element_data) = node.element_data_mut() else {
             return;
@@ -81,6 +82,7 @@ pub(crate) fn handle_key_or_input_event(
                     ),
             };
 
+            doc.restyle_after_text_input_edit(node_id, placeholder_shown);
             if let Some(generated_event) = generated_event {
                 doc.apply_generated_text_input_event(node_id, generated_event);
             }

@@ -1826,7 +1826,11 @@ impl BaseDocument {
             self.snapshots.insert(
                 opaque_node_id,
                 ServoElementSnapshot {
-                    state: Some(*self.nodes[node_id].element_state()),
+                    // The full state, with bits derived from the value such as
+                    // `:placeholder-shown`, which a `value` change can toggle.
+                    state: Some(style::dom::TElement::state(&BlitzNode(
+                        &self.nodes[node_id],
+                    ))),
                     attrs,
                     changed_attrs,
                     class_changed: needs_attrs,
@@ -1834,6 +1838,24 @@ impl BaseDocument {
                     other_attributes_changed: needs_attrs,
                 },
             );
+        }
+    }
+
+    /// Snapshots the text control `node_id` before an edit of its value, as the edit can toggle
+    /// `:placeholder-shown`. Returns whether the placeholder is shown, for
+    /// [`Self::restyle_after_text_input_edit`].
+    pub(crate) fn snapshot_before_text_input_edit(&mut self, node_id: NodeId) -> bool {
+        if self.style_depends_on_state(ElementState::PLACEHOLDER_SHOWN) {
+            self.snapshot_node_state_only(node_id);
+        }
+        self.nodes[node_id].is_placeholder_shown()
+    }
+
+    /// Restyles the text control `node_id` after an edit if it toggled `:placeholder-shown`.
+    pub(crate) fn restyle_after_text_input_edit(&mut self, node_id: NodeId, was_shown: bool) {
+        let node = &mut self.nodes[node_id];
+        if node.is_placeholder_shown() != was_shown {
+            node.mark_ancestors_dirty();
         }
     }
 
