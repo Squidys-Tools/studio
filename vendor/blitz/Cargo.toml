@@ -333,3 +333,8 @@ wgpu_context = { workspace = true }
 # [patch."https://github.com/linebender/parley"]
 # parley = { path = "../parley/parley" }
 # fontique = { path = "../parley/fontique" }
+
+# studio: build against our Stylo and Taffy forks, as the studio workspace does.
+[patch.crates-io]
+stylo = { path = "../stylo" }
+taffy = { path = "../taffy" }
