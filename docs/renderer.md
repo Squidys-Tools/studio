@@ -12,9 +12,9 @@ The bake-off rendered 12 frozen inkling states at 1440×900 ×4 with Blitz, Serv
 
 | Fork | Upstream | Role | Our changes |
 |---|---|---|---|
-| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow: ellipsis`, and `::placeholder` on inputs and textareas. |
+| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow` (ellipsis or a string, either side, RTL), and `::placeholder` on inputs and textareas. |
 | stylo | 0.25.0 from crates.io | CSS parsing and the cascade (Firefox's style engine) | Parses `-webkit-line-clamp` in Servo mode. |
-| taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. |
+| taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. A block container's `line-clamp` counts the lines of nested blocks and ends its height at the clamp line. |
 
 Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fixture in `fixtures/renderer/`. Run them with `cargo test --release`. Unoptimized layout is too slow to test.
 
@@ -31,13 +31,4 @@ Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fix
 ## Known gaps
 
 - **Text gamma.** Light text on dark backgrounds renders thinner than in Chromium, and accounts for most of the remaining mismatch (about 7% of text pixels).
-- **Ellipsis:**
-  - It uses the container's font, not the font of the cut-off run.
-  - RTL text gets no ellipsis.
-  - The string form of `text-overflow` is unsupported.
-- **Line clamp:**
-  - Inline atoms past the cut still paint.
-  - The clamp does not reach into nested blocks.
-- **Placeholders:**
-  - `:placeholder-shown` does not restyle after an edit.
-  - A centred input's placeholder is not centred.
+- **Input text alignment.** A single-line input's value ignores `text-align`; its placeholder follows it.
