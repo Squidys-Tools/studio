@@ -738,7 +738,7 @@ pub(crate) fn draw_line_text_shadows(
                     &run,
                     shadow.color,
                     shadow_transform,
-                    run_records[start].cut_x,
+                    run_records[start].kept.clone(),
                 );
             }
             if has_decorations {

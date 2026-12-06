@@ -1421,17 +1421,17 @@ impl LayoutPassState<'_> {
                 TextOverflowSide::Ellipsis
             );
         let line_count = clamped_lines.unwrap_or(layout.len());
+        let rtl = layout.is_rtl();
         // The last line a clamp keeps ends with an ellipsis even when it fits.
         let ellipsis_lines: Vec<usize> = layout
             .lines()
             .take(line_count)
             .enumerate()
             .filter(|(index, line)| {
-                let metrics = line.metrics();
+                let (start, end) = content_span(line, rtl);
                 Some(index + 1) == clamped_lines
                     || (text_overflow
-                        && metrics.offset + metrics.advance - metrics.hanging_advance
-                            > max_x + ELLIPSIS_TOLERANCE)
+                        && (start < -ELLIPSIS_TOLERANCE || end > max_x + ELLIPSIS_TOLERANCE))
             })
             .map(|(index, _)| index)
             .collect();
@@ -1451,19 +1451,28 @@ impl LayoutPassState<'_> {
         let mut ellipsis = builder.build().0;
         ellipsis.break_all_lines(None);
 
-        // TODO: truncate RTL lines at their left edge.
-        let lines = if layout.is_rtl() {
-            Vec::new()
-        } else {
-            let limit = max_x - ellipsis.full_width();
-            ellipsis_lines
-                .into_iter()
-                .filter_map(|index| {
-                    let cut_x = ellipsis_cut(&layout.get(index)?, limit);
-                    Some(TruncatedLine { index, cut_x })
+        let width = ellipsis.full_width();
+        let lines = ellipsis_lines
+            .into_iter()
+            .filter_map(|index| {
+                let line = layout.get(index)?;
+                Some(if rtl {
+                    let cut_x = ellipsis_cut_rtl(&line, width);
+                    TruncatedLine {
+                        index,
+                        kept: cut_x..f32::INFINITY,
+                        ellipsis_x: cut_x - width,
+                    }
+                } else {
+                    let cut_x = ellipsis_cut(&line, max_x - width);
+                    TruncatedLine {
+                        index,
+                        kept: f32::NEG_INFINITY..cut_x,
+                        ellipsis_x: cut_x,
+                    }
                 })
-                .collect()
-        };
+            })
+            .collect();
         Some(Box::new(Truncation {
             line_count,
             lines,
@@ -1475,35 +1484,62 @@ impl LayoutPassState<'_> {
 /// Tolerance (in layout units) for content fitting before an ellipsis.
 const ELLIPSIS_TOLERANCE: f32 = 0.01;
 
-/// The end of the clusters (and atomic inlines) at the start of an LTR `line` that end by
-/// `limit`, leaving out the line's trailing white space.
-fn ellipsis_cut(line: &parley::Line<'_, TextBrush>, limit: f32) -> f32 {
+/// The x extent of the content of `line`, without the trailing white space that hangs at its end
+/// (at the left in an RTL paragraph).
+fn content_span(line: &parley::Line<'_, TextBrush>, rtl: bool) -> (f32, f32) {
     let metrics = line.metrics();
-    let content_end = metrics.offset + metrics.advance - metrics.hanging_advance;
-    let mut cut = metrics.offset;
-    let fits = |start: f32, end: f32| {
-        start < content_end - ELLIPSIS_TOLERANCE && end <= limit + ELLIPSIS_TOLERANCE
-    };
+    let (start, end) = (metrics.offset, metrics.offset + metrics.advance);
+    if rtl {
+        (start + metrics.hanging_advance, end)
+    } else {
+        (start, end - metrics.hanging_advance)
+    }
+}
+
+/// The x extents of the clusters and atomic inlines of `line`, in visual order.
+fn item_spans(line: &parley::Line<'_, TextBrush>) -> Vec<(f32, f32)> {
+    let mut spans = Vec::new();
     for item in line.items() {
         match item {
             parley::PositionedLayoutItem::GlyphRun(glyph_run) => {
                 let mut x = glyph_run.offset();
                 for cluster in glyph_run.run().visual_clusters() {
-                    let end = x + cluster.advance();
-                    if !fits(x, end) {
-                        return cut;
-                    }
-                    cut = end;
-                    x = end;
+                    spans.push((x, x + cluster.advance()));
+                    x += cluster.advance();
                 }
             }
             parley::PositionedLayoutItem::InlineBox(ibox) => {
-                if !fits(ibox.x, ibox.x + ibox.width) {
-                    return cut;
-                }
-                cut = ibox.x + ibox.width;
+                spans.push((ibox.x, ibox.x + ibox.width));
             }
         }
+    }
+    spans
+}
+
+/// The end of the clusters (and atomic inlines) at the start of an LTR `line` that end by
+/// `limit`, leaving out the line's trailing white space.
+fn ellipsis_cut(line: &parley::Line<'_, TextBrush>, limit: f32) -> f32 {
+    let (content_start, content_end) = content_span(line, false);
+    let mut cut = content_start;
+    for (start, end) in item_spans(line) {
+        if start >= content_end - ELLIPSIS_TOLERANCE || end > limit + ELLIPSIS_TOLERANCE {
+            break;
+        }
+        cut = end;
+    }
+    cut
+}
+
+/// The start of the clusters (and atomic inlines) at the right of an RTL `line` that start at
+/// or after `limit`, leaving out the line's trailing white space at its left.
+fn ellipsis_cut_rtl(line: &parley::Line<'_, TextBrush>, limit: f32) -> f32 {
+    let (content_start, content_end) = content_span(line, true);
+    let mut cut = content_end;
+    for (start, end) in item_spans(line).into_iter().rev() {
+        if end <= content_start + ELLIPSIS_TOLERANCE || start < limit - ELLIPSIS_TOLERANCE {
+            break;
+        }
+        cut = start;
     }
     cut
 }

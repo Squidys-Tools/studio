@@ -7,6 +7,7 @@ use blitz_dom::{
 use kurbo::{Affine, Rect};
 use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::color::{Color, ToColorColor as _};
@@ -83,8 +84,8 @@ pub(crate) fn draw_inline_backgrounds<'a>(
 pub(crate) struct RunRecord {
     pub(crate) fill_color: Color,
     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
-    /// Glyphs at or past this x are hidden by an ellipsis.
-    pub(crate) cut_x: f32,
+    /// Glyphs outside this x range are hidden by an ellipsis.
+    pub(crate) kept: Range<f32>,
 }
 
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
@@ -140,9 +141,7 @@ pub(crate) fn stroke_text<'a>(
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
     let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
     for (index, line) in lines.take(line_count).enumerate() {
-        let cut_x = truncation
-            .and_then(|t| t.cut_x(index))
-            .unwrap_or(f32::INFINITY);
+        let kept = truncation.map_or(f32::NEG_INFINITY..f32::INFINITY, |t| t.kept(index));
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -207,11 +206,14 @@ pub(crate) fn stroke_text<'a>(
             run_records.push(RunRecord {
                 fill_color,
                 shadows,
-                cut_x,
+                kept: kept.clone(),
             });
-            if glyph_run.offset() >= cut_x {
+            let run_end = glyph_run.offset() + glyph_run.advance();
+            if glyph_run.offset() >= kept.end || run_end <= kept.start {
                 continue;
             }
+            let run_x0 = glyph_run.offset().max(kept.start) as f64;
+            let run_x1 = run_end.min(kept.end) as f64;
 
             // Accumulate this run's contribution to each decorating box on its ancestor
             // path. The decoration is drawn once per box after the whole line has been
@@ -229,8 +231,6 @@ pub(crate) fn stroke_text<'a>(
                 css_font_size,
             };
             let run_node_id = style.brush.id;
-            let run_x0 = glyph_run.offset() as f64;
-            let run_x1 = (run_x0 + glyph_run.advance() as f64).min(cut_x as f64);
 
             for entry in stack.iter() {
                 if entry.decoration.is_none() {
@@ -300,7 +300,7 @@ pub(crate) fn stroke_text<'a>(
                 &glyph_run,
                 record.fill_color,
                 transform,
-                record.cut_x,
+                record.kept.clone(),
             );
         }
 
@@ -351,7 +351,7 @@ pub(crate) fn draw_ellipses(
             continue;
         };
         let offset = (
-            truncated.cut_x as f64,
+            truncated.ellipsis_x as f64,
             (line.metrics().baseline - ellipsis_baseline) as f64,
         );
         stroke_text(
@@ -377,13 +377,13 @@ pub(crate) fn glyph_runs<'a, 'b>(
     })
 }
 
-/// Draw a glyph run's glyphs before `cut_x` in a single colour.
+/// Draw a glyph run's glyphs within `kept` in a single colour.
 pub(crate) fn draw_glyph_run(
     scene: &mut impl PaintScene,
     glyph_run: &GlyphRun<'_, TextBrush>,
     color: Color,
     transform: Affine,
-    cut_x: f32,
+    kept: Range<f32>,
 ) {
     let run = glyph_run.run();
     let font_size = run.font_size();
@@ -415,11 +415,11 @@ pub(crate) fn draw_glyph_run(
         1.0,
         transform,
         glyph_xform,
-        // A glyph starts where its cluster does, so a hidden cluster's glyphs start at or after
-        // `cut_x`; the half unit absorbs rounding in the summed advances.
+        // A glyph starts where its cluster does, so a hidden cluster's glyphs start outside
+        // `kept`; the half unit absorbs rounding in the summed advances.
         glyph_run
             .positioned_glyphs()
-            .filter(|glyph| glyph.x < cut_x - 0.5)
+            .filter(|glyph| kept.start - 0.5 <= glyph.x && glyph.x < kept.end - 0.5)
             .map(|glyph| anyrender::Glyph {
                 id: glyph.id as _,
                 x: glyph.x,

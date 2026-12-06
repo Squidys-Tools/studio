@@ -45,6 +45,17 @@ fn text_overflow_ellipsis() {
 }
 
 #[test]
+fn text_overflow_ellipsis_rtl() {
+    // Under direction:rtl the ellipsis goes at the left, the end edge.
+    let r = fixture("text-overflow-rtl.html", 120, 110);
+    assert!(count(&r, 0, 42, 22, 54, dark) > 0, "control: clipped W reaches the left edge");
+    assert_eq!(count(&r, 0, 2, 22, 14, dark), 0, "no glyph tops under the ellipsis");
+    assert!(count(&r, 0, 15, 22, 21, dark) > 0, "dots on the baseline at the left");
+    assert_eq!(count(&r, 0, 82, 22, 95, dark), 0, "clamp: no i stems under the ellipsis");
+    assert!(count(&r, 0, 95, 22, 101, dark) > 0, "clamp: dots at the left");
+}
+
+#[test]
 fn line_clamp_limits_lines() {
     let r = fixture("line-clamp.html", 220, 100);
     let red = |p| near(p, [0xe0, 0x30, 0x30]);

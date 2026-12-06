@@ -46,25 +46,27 @@ pub struct TextLayout {
 pub struct Truncation {
     /// The number of lines painted: lines past a `line-clamp` are hidden.
     pub line_count: usize,
-    /// Lines whose glyphs from `cut_x` on are hidden, with the ellipsis painted from `cut_x`.
+    /// Lines whose glyphs outside `kept` are hidden, with the ellipsis painted at `ellipsis_x`.
     pub lines: Vec<TruncatedLine>,
     /// "…" in the inline root's style, laid out as a single line.
     pub ellipsis: parley::Layout<TextBrush>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct TruncatedLine {
     pub index: usize,
-    pub cut_x: f32,
+    /// The x range of the glyphs that stay: an LTR line is cut at its right, an RTL one at its left.
+    pub kept: std::ops::Range<f32>,
+    pub ellipsis_x: f32,
 }
 
 impl Truncation {
-    /// Where the glyphs of line `index` are cut off, if they are.
-    pub fn cut_x(&self, index: usize) -> Option<f32> {
+    /// The x range of the glyphs of line `index` that are painted.
+    pub fn kept(&self, index: usize) -> std::ops::Range<f32> {
         self.lines
             .iter()
             .find(|line| line.index == index)
-            .map(|line| line.cut_x)
+            .map_or(f32::NEG_INFINITY..f32::INFINITY, |line| line.kept.clone())
     }
 }
 
