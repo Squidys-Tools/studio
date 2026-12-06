@@ -33,11 +33,15 @@ fn svg_paint_comes_from_css() {
 
 #[test]
 fn text_overflow_ellipsis() {
-    let r = fixture("text-overflow.html", 120, 70);
+    let r = fixture("text-overflow.html", 120, 110);
     // A clipped W fills the top of the line at the clip edge; an ellipsis sits on the baseline.
     assert!(count(&r, 86, 42, 100, 52, dark) > 0, "control: clipped W reaches the edge");
     assert_eq!(count(&r, 86, 2, 100, 12, dark), 0, "no glyph tops at the edge of the ellipsis box");
     assert!(count(&r, 70, 14, 100, 22, dark) > 0, "dots on the baseline");
+    // Chromium draws the ellipsis in the block container's style, not the cut run's.
+    let red = |p| near(p, [0xe0, 0x30, 0x30]);
+    assert!(count(&r, 88, 94, 100, 102, dark) > 0, "black dots after a red run");
+    assert_eq!(count(&r, 88, 80, 100, 104, red), 0, "no red in the ellipsis");
 }
 
 #[test]
