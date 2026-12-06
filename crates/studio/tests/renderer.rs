@@ -1,0 +1,68 @@
+//! CSS that real app UI uses and stock Blitz drops. Each case failed on the bake-off and is
+//! fixed in our Blitz fork (vendor/blitz, branch `studio`), so copies need no rule for it.
+//! Run with `cargo test --release`; the debug build of layout is too slow to be useful.
+
+use std::path::Path;
+use studio::raster::{Raster, render};
+
+fn fixture(name: &str, w: u32, h: u32) -> Raster {
+    render(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/renderer").join(name), w, h, 1.0)
+}
+
+fn near(p: [u8; 4], rgb: [u8; 3]) -> bool {
+    p[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 24)
+}
+
+fn count(r: &Raster, x0: u32, y0: u32, x1: u32, y1: u32, f: impl Fn([u8; 4]) -> bool) -> usize {
+    (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| f(r.pixel(x, y))).count()
+}
+
+fn dark(p: [u8; 4]) -> bool {
+    p[..3].iter().all(|&c| c < 128)
+}
+
+#[test]
+fn svg_paint_comes_from_css() {
+    let r = fixture("svg-paint.html", 200, 40);
+    assert!(near(r.pixel(20, 20), [0xe0, 0x30, 0x30]), "class fill: {:?}", r.pixel(20, 20));
+    assert!(near(r.pixel(70, 4), [0x30, 0x30, 0xe0]), "class stroke: {:?}", r.pixel(70, 4));
+    assert!(near(r.pixel(70, 20), [0xff, 0xff, 0xff]), "fill:none: {:?}", r.pixel(70, 20));
+    assert!(near(r.pixel(120, 20), [0xe0, 0x90, 0x00]), "descendant rule: {:?}", r.pixel(120, 20));
+    assert!(near(r.pixel(170, 20), [0x30, 0xa0, 0x30]), "attribute: {:?}", r.pixel(170, 20));
+}
+
+#[test]
+fn text_overflow_ellipsis() {
+    let r = fixture("text-overflow.html", 120, 70);
+    // A clipped W fills the top of the line at the clip edge; an ellipsis sits on the baseline.
+    assert!(count(&r, 86, 42, 100, 52, dark) > 0, "control: clipped W reaches the edge");
+    assert_eq!(count(&r, 86, 2, 100, 12, dark), 0, "no glyph tops at the edge of the ellipsis box");
+    assert!(count(&r, 70, 14, 100, 22, dark) > 0, "dots on the baseline");
+}
+
+#[test]
+fn line_clamp_limits_lines() {
+    let r = fixture("line-clamp.html", 220, 100);
+    let red = |p| near(p, [0xe0, 0x30, 0x30]);
+    assert!(red(r.pixel(100, 52)), "next block starts after two 24px lines: {:?}", r.pixel(100, 52));
+    assert!(!red(r.pixel(100, 30)));
+    assert!(near(r.pixel(100, 75), [0xff, 0xff, 0xff]), "nothing past the clamp");
+}
+
+#[test]
+fn aspect_ratio_sizes_flex_and_grid_containers() {
+    // 40px wide at 2/3 gives 60px tall; inkling's X-post media boxes are grids sized this way.
+    let r = fixture("aspect-ratio.html", 150, 70);
+    for (kind, x) in [("grid", 20), ("flex", 70), ("block", 120)] {
+        assert!(near(r.pixel(x, 50), [0xe0, 0x30, 0x30]), "{kind}: {:?}", r.pixel(x, 50));
+        assert!(near(r.pixel(x, 65), [0xff, 0xff, 0xff]), "{kind} overshoots: {:?}", r.pixel(x, 65));
+    }
+}
+
+#[test]
+fn placeholders_paint() {
+    let r = fixture("placeholder.html", 220, 110);
+    let grey = |p| near(p, [0x80, 0x80, 0x80]);
+    assert!(count(&r, 0, 0, 200, 40, grey) > 0, "textarea placeholder");
+    assert!(count(&r, 0, 60, 200, 100, grey) > 0, "input placeholder");
+}

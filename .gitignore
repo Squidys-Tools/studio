@@ -1,0 +1,7 @@
+/target/
+/.scratch/
+# Our Blitz and Stylo forks: upstream pins plus patches/, rebuilt by tools/vendor.sh.
+/vendor/blitz/
+/vendor/stylo/
+/node_modules/
+/vendor/taffy/

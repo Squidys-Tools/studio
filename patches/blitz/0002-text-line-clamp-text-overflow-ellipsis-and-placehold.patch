@@ -1,0 +1,885 @@
+From 41fd8f6f7fdade1bf26e5d5d2bf29022505b7e61 Mon Sep 17 00:00:00 2001
+From: squidllee <***REMOVED***>
+Date: Sun, 6 Dec 2026 01:33:53 -0500
+Subject: [PATCH 2/2] text: line-clamp, text-overflow ellipsis and placeholders
+
+-webkit-line-clamp limits a block to N lines and ellipsizes the last; text-overflow: ellipsis cuts a clipped line; <input> and <textarea> paint their placeholder with ::placeholder styles.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ packages/blitz-dom/assets/default.css         |   4 +
+ packages/blitz-dom/src/layout/construct.rs    |  46 +++++-
+ packages/blitz-dom/src/layout/damage.rs       |   2 +-
+ .../blitz-dom/src/layout/inline/layout.rs     | 146 +++++++++++++++++-
+ packages/blitz-dom/src/layout/mod.rs          |   2 +-
+ packages/blitz-dom/src/node/mod.rs            |   6 +-
+ packages/blitz-dom/src/node/node.rs           |  30 ++++
+ packages/blitz-dom/src/node/text.rs           |  31 ++++
+ packages/blitz-dom/src/stylo/dom.rs           |  10 +-
+ packages/blitz-dom/src/stylo/prefs.rs         |   1 +
+ packages/blitz-dom/src/text/parley/inline.rs  |  30 ++++
+ packages/blitz-dom/src/text/parley/mod.rs     |   2 +-
+ packages/blitz-paint/src/render.rs            |  72 +++++++--
+ packages/blitz-paint/src/text/parley.rs       |  84 ++++++++--
+ packages/blitz-paint/src/text_decorations.rs  |   8 +-
+ 15 files changed, 436 insertions(+), 38 deletions(-)
+
+diff --git a/packages/blitz-dom/assets/default.css b/packages/blitz-dom/assets/default.css
+index 3396183..fddf6e3 100644
+--- a/packages/blitz-dom/assets/default.css
++++ b/packages/blitz-dom/assets/default.css
+@@ -100,6 +100,10 @@ textarea {
+     font-family: monospace;
+ }
+ 
++::placeholder {
++    color: #757575;
++}
++
+ /* https://html.spec.whatwg.org/multipage/rendering.html#form-controls */
+ input,
+ button,
+diff --git a/packages/blitz-dom/src/layout/construct.rs b/packages/blitz-dom/src/layout/construct.rs
+index 693d62e..6d51600 100644
+--- a/packages/blitz-dom/src/layout/construct.rs
++++ b/packages/blitz-dom/src/layout/construct.rs
+@@ -23,7 +23,7 @@ use crate::{
+     layout::damage::{
+         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
+     },
+-    node::{NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
++    node::{NodeFlags, NodeKind, Placeholder, SpecialElementData, TextInputData, TextLayout},
+     qual_name,
+     text::parley::stylo_to_parley,
+     traversal::iter_children_and_pseudos,
+@@ -921,6 +921,8 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
+     } else {
+         node.attr(local_name!("value")).unwrap_or("").to_string()
+     };
++    let placeholder = placeholder(doc, input_element_id, alignment);
++    let node = &mut doc.nodes[input_element_id];
+     let is_focussed = node.is_focussed();
+     let element = &mut node.data.downcast_element_mut().unwrap();
+     if !matches!(element.special_data, SpecialElementData::TextInput(_)) {
+@@ -942,6 +944,7 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
+ 
+     text_input_data.set_scale(doc.viewport.scale());
+     text_input_data.set_wrap_width(None);
++    text_input_data.placeholder = placeholder;
+     let editor = &mut text_input_data.editor;
+ 
+     let styles = editor.edit_styles();
+@@ -969,10 +972,49 @@ fn create_text_editor(doc: &mut BaseDocument, input_element_id: NodeId, is_multi
+     // A single-line input never wraps, so its text is laid out now. A textarea's is laid out once
+     // layout knows its width.
+     if !is_multiline {
+-        editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
++        text_input_data.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
+     }
+ }
+ 
++/// The `placeholder` of a text control, in its `::placeholder` style.
++fn placeholder(
++    doc: &BaseDocument,
++    node_id: NodeId,
++    alignment: parley::Alignment,
++) -> Option<Box<Placeholder>> {
++    use style::selector_parser::PseudoElement;
++    use style::stylist::RuleInclusion;
++
++    let node = &doc.nodes[node_id];
++    let text = node
++        .attr(local_name!("placeholder"))
++        .filter(|text| !text.is_empty())?
++        // Line breaks are stripped from the placeholder (HTML § 4.10.5.1.18).
++        .replace(['\n', '\r'], "");
++    let primary = node.primary_styles()?;
++    let read_guard = doc.guard.read();
++    let guards = StylesheetGuards::same(&read_guard);
++    let styles = doc
++        .stylist
++        .lazily_compute_pseudo_element_style(
++            &guards,
++            BlitzNode(node),
++            &PseudoElement::Placeholder,
++            RuleInclusion::All,
++            &primary,
++            false,
++            None,
++        )
++        .unwrap_or_else(|| primary.clone());
++    Some(Box::new(Placeholder {
++        text,
++        style: stylo_to_parley::style(node_id, &styles),
++        alignment,
++        color: styles.clone_color(),
++        layout: parley::Layout::new(),
++    }))
++}
++
+ fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
+     let node = &mut doc.nodes[input_element_id];
+ 
+diff --git a/packages/blitz-dom/src/layout/damage.rs b/packages/blitz-dom/src/layout/damage.rs
+index 2e59ee3..38b10be 100644
+--- a/packages/blitz-dom/src/layout/damage.rs
++++ b/packages/blitz-dom/src/layout/damage.rs
+@@ -520,7 +520,7 @@ impl BaseDocument {
+                 // A textarea's text is laid out again once layout knows its width.
+                 if !input.is_multiline {
+                     let mut font_ctx = font_ctx.lock().unwrap();
+-                    input.editor.refresh_layout(&mut font_ctx, layout_ctx);
++                    input.refresh_layout(&mut font_ctx, layout_ctx);
+                 }
+                 node.insert_damage(ONLY_RELAYOUT);
+             }
+diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
+index e962996..a03edcf 100644
+--- a/packages/blitz-dom/src/layout/inline/layout.rs
++++ b/packages/blitz-dom/src/layout/inline/layout.rs
+@@ -1,6 +1,7 @@
+ use blitz_traits::node_id::NodeId;
+ use parley::{AlignmentOptions, BreakReason, IndentOptions};
+ use style::values::specified::box_::{DisplayInside, DisplayOutside};
++use style::values::specified::text::TextOverflowSide;
+ use style::values::{
+     computed::{BaselineSource, CSSPixelLength, Contain},
+     generics::text::GenericTextIndent,
+@@ -23,7 +24,7 @@ use stylo_taffy::StyleFlags;
+ 
+ use crate::layout::LayoutPassState;
+ use crate::layout::resolve_calc_value;
+-use crate::node::InlineLayoutBoxKind;
++use crate::node::{InlineLayoutBoxKind, TextBrush, TruncatedLine, Truncation};
+ use crate::text::parley::stylo_to_parley;
+ 
+ /// Subtract a child's margins from the definite axes of the available space it is laid out in.
+@@ -1010,15 +1011,16 @@ impl LayoutPassState<'_> {
+             trailing_empty_line = Some(line_count - 1);
+         }
+ 
++        // Parley doesn't count an empty last line either.
++        let counted_lines = match inline_layout.layout.get(line_count.wrapping_sub(1)) {
++            Some(last_line) if last_line.is_empty() => line_count - 1,
++            _ => trailing_empty_line.unwrap_or(line_count),
++        };
++
+         // Parley's height is the sum of the line heights, which misses the space skipped when a
+-        // line is moved down past floats, so extend it to the bottom of the last counted line
+-        // (Parley doesn't count an empty last line either).
++        // line is moved down past floats, so extend it to the bottom of the last counted line.
+         #[cfg(feature = "floats")]
+         {
+-            let counted_lines = match inline_layout.layout.get(line_count.wrapping_sub(1)) {
+-                Some(last_line) if last_line.is_empty() => line_count - 1,
+-                _ => trailing_empty_line.unwrap_or(line_count),
+-            };
+             if has_inline_content
+                 && let Some(bottom) = counted_lines
+                     .checked_sub(1)
+@@ -1029,6 +1031,18 @@ impl LayoutPassState<'_> {
+             }
+         }
+ 
++        // `line-clamp` ends the content at the bottom of the last line it keeps.
++        let clamped_lines = self.nodes[node_id]
++            .primary_styles()
++            .and_then(|s| {
++                let max_lines = &s.get_box().line_clamp.max_lines;
++                max_lines.lines_value().map(|n| n.0.max(1) as usize)
++            })
++            .filter(|&n| has_inline_content && n < counted_lines);
++        if let Some(last_line) = clamped_lines.and_then(|n| inline_layout.layout.get(n - 1)) {
++            height = last_line.metrics().block_max_coord;
++        }
++
+         let height = height / scale;
+         #[cfg(feature = "floats")]
+         let height = if is_bfc_root {
+@@ -1301,7 +1315,10 @@ impl LayoutPassState<'_> {
+         let first_baseline = exports_baseline
+             .then(|| inline_layout.layout.lines().next().map(line_baseline))
+             .flatten();
+-        let last_line_index = trailing_empty_line.unwrap_or(line_count).checked_sub(1);
++        let last_line_index = clamped_lines
++            .or(trailing_empty_line)
++            .unwrap_or(line_count)
++            .checked_sub(1);
+         let last_baseline = exports_baseline
+             .then(|| last_line_index.and_then(|i| inline_layout.layout.get(i)))
+             .flatten()
+@@ -1309,6 +1326,13 @@ impl LayoutPassState<'_> {
+ 
+         if inputs.run_mode == RunMode::PerformLayout {
+             inline_layout.span_cb_flags = span_cb_flags;
++            inline_layout.truncation = self.compute_truncation(
++                node_id,
++                &inline_layout.layout,
++                device_width,
++                clamped_lines,
++                overflow.x != Overflow::Visible,
++            );
+         }
+ 
+         // Put layout back
+@@ -1378,6 +1402,112 @@ impl LayoutPassState<'_> {
+     }
+ }
+ 
++impl LayoutPassState<'_> {
++    /// How paint truncates the lines of `layout`: `line-clamp` keeps `clamped_lines` lines, and
++    /// `text-overflow: ellipsis` shortens the lines that overflow `max_x` (the end of the content
++    /// box) when the box clips its inline overflow (`clips_inline`).
++    fn compute_truncation(
++        &mut self,
++        node_id: NodeId,
++        layout: &parley::Layout<TextBrush>,
++        max_x: f32,
++        clamped_lines: Option<usize>,
++        clips_inline: bool,
++    ) -> Option<Box<Truncation>> {
++        let styles = self.nodes[node_id].primary_styles()?;
++        let text_overflow = clips_inline
++            && matches!(
++                styles.get_text().text_overflow.second,
++                TextOverflowSide::Ellipsis
++            );
++        let line_count = clamped_lines.unwrap_or(layout.len());
++        // The last line a clamp keeps ends with an ellipsis even when it fits.
++        let ellipsis_lines: Vec<usize> = layout
++            .lines()
++            .take(line_count)
++            .enumerate()
++            .filter(|(index, line)| {
++                let metrics = line.metrics();
++                Some(index + 1) == clamped_lines
++                    || (text_overflow
++                        && metrics.offset + metrics.advance - metrics.hanging_advance
++                            > max_x + ELLIPSIS_TOLERANCE)
++            })
++            .map(|(index, _)| index)
++            .collect();
++        if ellipsis_lines.is_empty() && clamped_lines.is_none() {
++            return None;
++        }
++
++        // The ellipsis takes the style of the block container, as in Chromium.
++        let parley_style = stylo_to_parley::style(node_id, &styles);
++        drop(styles);
++        let doc = &mut *self.doc;
++        let mut font_ctx = doc.font_ctx.lock().unwrap();
++        let mut builder =
++            doc.layout_ctx
++                .tree_builder(&mut font_ctx, layout.scale(), true, &parley_style);
++        builder.push_text("\u{2026}");
++        let mut ellipsis = builder.build().0;
++        ellipsis.break_all_lines(None);
++
++        // TODO: truncate RTL lines at their left edge.
++        let lines = if layout.is_rtl() {
++            Vec::new()
++        } else {
++            let limit = max_x - ellipsis.full_width();
++            ellipsis_lines
++                .into_iter()
++                .filter_map(|index| {
++                    let cut_x = ellipsis_cut(&layout.get(index)?, limit);
++                    Some(TruncatedLine { index, cut_x })
++                })
++                .collect()
++        };
++        Some(Box::new(Truncation {
++            line_count,
++            lines,
++            ellipsis,
++        }))
++    }
++}
++
++/// Tolerance (in layout units) for content fitting before an ellipsis.
++const ELLIPSIS_TOLERANCE: f32 = 0.01;
++
++/// The end of the clusters (and atomic inlines) at the start of an LTR `line` that end by
++/// `limit`, leaving out the line's trailing white space.
++fn ellipsis_cut(line: &parley::Line<'_, TextBrush>, limit: f32) -> f32 {
++    let metrics = line.metrics();
++    let content_end = metrics.offset + metrics.advance - metrics.hanging_advance;
++    let mut cut = metrics.offset;
++    let fits = |start: f32, end: f32| {
++        start < content_end - ELLIPSIS_TOLERANCE && end <= limit + ELLIPSIS_TOLERANCE
++    };
++    for item in line.items() {
++        match item {
++            parley::PositionedLayoutItem::GlyphRun(glyph_run) => {
++                let mut x = glyph_run.offset();
++                for cluster in glyph_run.run().visual_clusters() {
++                    let end = x + cluster.advance();
++                    if !fits(x, end) {
++                        return cut;
++                    }
++                    cut = end;
++                    x = end;
++                }
++            }
++            parley::PositionedLayoutItem::InlineBox(ibox) => {
++                if !fits(ibox.x, ibox.x + ibox.width) {
++                    return cut;
++                }
++                cut = ibox.x + ibox.width;
++            }
++        }
++    }
++    cut
++}
++
+ #[inline(always)]
+ fn f32_max(a: f32, b: f32) -> f32 {
+     a.max(b)
+diff --git a/packages/blitz-dom/src/layout/mod.rs b/packages/blitz-dom/src/layout/mod.rs
+index aa21086..e9c22fd 100644
+--- a/packages/blitz-dom/src/layout/mod.rs
++++ b/packages/blitz-dom/src/layout/mod.rs
+@@ -360,7 +360,7 @@ impl LayoutPassState<'_> {
+                             .and_then(|el| el.text_input_data_mut())
+                         {
+                             input.set_wrap_width(Some(content_width));
+-                            input.editor.refresh_layout(
++                            input.refresh_layout(
+                                 &mut doc.font_ctx.lock().unwrap(),
+                                 &mut doc.layout_ctx,
+                             );
+diff --git a/packages/blitz-dom/src/node/mod.rs b/packages/blitz-dom/src/node/mod.rs
+index e97afd6..988bfc0 100644
+--- a/packages/blitz-dom/src/node/mod.rs
++++ b/packages/blitz-dom/src/node/mod.rs
+@@ -12,7 +12,9 @@ mod stylo_data;
+ mod svg;
+ mod text;
+ 
+-pub use crate::text::parley::{INLINE_BOX_CHAR, TextBrush, TextLayout, TextOffsetMap};
++pub use crate::text::parley::{
++    INLINE_BOX_CHAR, TextBrush, TextLayout, TextOffsetMap, TruncatedLine, Truncation,
++};
+ pub(crate) use crate::text::parley::{InlineLayoutBox, InlineLayoutBoxKind};
+ pub use attributes::{Attribute, Attributes};
+ #[cfg(feature = "custom-widget")]
+@@ -31,4 +33,4 @@ pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
+ pub use stylo_data::ComputedStyleRef;
+ #[cfg(feature = "svg")]
+ pub use svg::{SvgImageData, SvgIntrinsicDimensions};
+-pub use text::{GeneratedTextInputEvent, TextInputData};
++pub use text::{GeneratedTextInputEvent, Placeholder, TextInputData};
+diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
+index 476be73..2401a00 100644
+--- a/packages/blitz-dom/src/node/node.rs
++++ b/packages/blitz-dom/src/node/node.rs
+@@ -901,6 +901,36 @@ impl Node {
+         self.element_data_mut().and_then(|el| el.sub_doc_data_mut())
+     }
+ 
++    /// Whether this is a text control showing its `placeholder`, which it does while its value
++    /// is empty (`:placeholder-shown`).
++    pub fn is_placeholder_shown(&self) -> bool {
++        let Some(element) = self.element_data() else {
++            return false;
++        };
++        if element
++            .attr(local_name!("placeholder"))
++            .is_none_or(str::is_empty)
++        {
++            return false;
++        }
++        if let Some(input) = element.text_input_data() {
++            return input.placeholder.is_some() && input.editor.raw_text().is_empty();
++        }
++        // Before layout creates the editor, the value is still the markup's.
++        match element.name.local {
++            local_name!("textarea") => self.text_content().is_empty(),
++            local_name!("input") => {
++                matches!(
++                    element.attr(local_name!("type")),
++                    None | Some(
++                        "text" | "password" | "email" | "number" | "search" | "tel" | "url"
++                    )
++                ) && element.attr(local_name!("value")).is_none_or(str::is_empty)
++            }
++            _ => false,
++        }
++    }
++
+     pub fn text_input_v_centering_offset(&self) -> f64 {
+         self.element_data()
+             .and_then(|el| el.text_input_data())
+diff --git a/packages/blitz-dom/src/node/text.rs b/packages/blitz-dom/src/node/text.rs
+index 192fcfe..909a57a 100644
+--- a/packages/blitz-dom/src/node/text.rs
++++ b/packages/blitz-dom/src/node/text.rs
+@@ -32,6 +32,17 @@ pub struct TextInputData {
+     /// `final_layout`. Paint draws text from the unrounded origin so that it keeps its sub-pixel
+     /// position while box edges stay snapped. Set by the `writing-mode` layout pass; zero otherwise.
+     pub content_box_subpixel_offset: taffy::Point<f32>,
++    /// The `placeholder` attribute, painted while the value is empty.
++    pub placeholder: Option<Box<Placeholder>>,
++}
++
++/// A text control's `placeholder` text, laid out in its `::placeholder` style.
++pub struct Placeholder {
++    pub(crate) text: String,
++    pub(crate) style: parley::TextStyle<'static, 'static, TextBrush>,
++    pub(crate) alignment: parley::Alignment,
++    pub color: style::color::AbsoluteColor,
++    pub layout: parley::Layout<TextBrush>,
+ }
+ 
+ // FIXME: Implement Clone for PlainEditor
+@@ -50,9 +61,29 @@ impl TextInputData {
+             is_multiline,
+             scroll_offset: 0.0,
+             content_box_subpixel_offset: taffy::Point::ZERO,
++            placeholder: None,
+         }
+     }
+ 
++    /// Lays out the text, and the placeholder, at the editor's scale and wrap width.
++    pub(crate) fn refresh_layout(
++        &mut self,
++        font_ctx: &mut FontContext,
++        layout_ctx: &mut LayoutContext<TextBrush>,
++    ) {
++        self.editor.refresh_layout(font_ctx, layout_ctx);
++        let Some(placeholder) = &mut self.placeholder else {
++            return;
++        };
++        let scale = self.editor.get_scale();
++        let mut builder = layout_ctx.tree_builder(font_ctx, scale, true, &placeholder.style);
++        builder.push_text(&placeholder.text);
++        let layout = &mut placeholder.layout;
++        *layout = builder.build().0;
++        layout.set_alignment(placeholder.alignment, parley::AlignmentOptions::default());
++        layout.break_all_lines(self.wrap_width.map(|width| width * scale));
++    }
++
+     pub(crate) fn set_scale(&mut self, scale: f32) {
+         self.editor.set_scale(scale);
+         if let Some(width) = self.wrap_width {
+diff --git a/packages/blitz-dom/src/stylo/dom.rs b/packages/blitz-dom/src/stylo/dom.rs
+index d58af36..98fce82 100644
+--- a/packages/blitz-dom/src/stylo/dom.rs
++++ b/packages/blitz-dom/src/stylo/dom.rs
+@@ -298,7 +298,9 @@ impl selectors::Element for BlitzNode<'_> {
+             NonTSPseudoClass::Lang(_) => false,
+             NonTSPseudoClass::CustomState(_) => false,
+             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
+-            NonTSPseudoClass::PlaceholderShown => false,
++            NonTSPseudoClass::PlaceholderShown => {
++                self.state().contains(ElementState::PLACEHOLDER_SHOWN)
++            }
+             NonTSPseudoClass::ReadWrite => false,
+             NonTSPseudoClass::ReadOnly => false,
+             NonTSPseudoClass::ServoNonZeroBorder => false,
+@@ -480,7 +482,11 @@ impl<'a> TElement for BlitzNode<'a> {
+     }
+ 
+     fn state(&self) -> ElementState {
+-        *self.element_state()
++        let mut state = *self.element_state();
++        // Derived from the value rather than stored, and part of the state so that style sharing
++        // tells controls with shown and hidden placeholders apart.
++        state.set(ElementState::PLACEHOLDER_SHOWN, self.is_placeholder_shown());
++        state
+     }
+ 
+     fn has_part_attr(&self) -> bool {
+diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
+index e9565a1..1c2ef7a 100644
+--- a/packages/blitz-dom/src/stylo/prefs.rs
++++ b/packages/blitz-dom/src/stylo/prefs.rs
+@@ -14,6 +14,7 @@ pub(crate) fn init_stylo_prefs() {
+         style_config::set_pref!("layout.css.progress-function.enabled", true);
+         style_config::set_pref!("layout.css.font-variations.enabled", true);
+         style_config::set_pref!("layout.css.text-indent-keywords.enabled", true);
++        style_config::set_pref!("layout.css.line-clamp.enabled", true);
+         style_config::set_pref!("layout.css.word-break.break-word.enabled", true);
+         #[cfg(feature = "writing-mode")]
+         {
+diff --git a/packages/blitz-dom/src/text/parley/inline.rs b/packages/blitz-dom/src/text/parley/inline.rs
+index 055f32f..7837eea 100644
+--- a/packages/blitz-dom/src/text/parley/inline.rs
++++ b/packages/blitz-dom/src/text/parley/inline.rs
+@@ -36,6 +36,36 @@ pub struct TextLayout {
+     pub content_box_subpixel_offset: taffy::Point<f32>,
+     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
+     pub offset_map: TextOffsetMap,
++    /// Lines hidden by `line-clamp` or shortened by `text-overflow: ellipsis`. Set by each
++    /// `RunMode::PerformLayout` run of inline layout.
++    pub truncation: Option<Box<Truncation>>,
++}
++
++/// How paint truncates the lines of an inline formatting context (in layout units).
++#[derive(Clone)]
++pub struct Truncation {
++    /// The number of lines painted: lines past a `line-clamp` are hidden.
++    pub line_count: usize,
++    /// Lines whose glyphs from `cut_x` on are hidden, with the ellipsis painted from `cut_x`.
++    pub lines: Vec<TruncatedLine>,
++    /// "…" in the inline root's style, laid out as a single line.
++    pub ellipsis: parley::Layout<TextBrush>,
++}
++
++#[derive(Clone, Copy)]
++pub struct TruncatedLine {
++    pub index: usize,
++    pub cut_x: f32,
++}
++
++impl Truncation {
++    /// Where the glyphs of line `index` are cut off, if they are.
++    pub fn cut_x(&self, index: usize) -> Option<f32> {
++        self.lines
++            .iter()
++            .find(|line| line.index == index)
++            .map(|line| line.cut_x)
++    }
+ }
+ 
+ impl TextLayout {
+diff --git a/packages/blitz-dom/src/text/parley/mod.rs b/packages/blitz-dom/src/text/parley/mod.rs
+index 528fb1b..6bd7922 100644
+--- a/packages/blitz-dom/src/text/parley/mod.rs
++++ b/packages/blitz-dom/src/text/parley/mod.rs
+@@ -6,7 +6,7 @@ pub(crate) mod stylo_to_parley;
+ 
+ use blitz_traits::node_id::NodeId;
+ 
+-pub use inline::{INLINE_BOX_CHAR, TextLayout, TextOffsetMap};
++pub use inline::{INLINE_BOX_CHAR, TextLayout, TextOffsetMap, TruncatedLine, Truncation};
+ pub(crate) use inline::{InlineLayoutBox, InlineLayoutBoxKind};
+ 
+ #[derive(Debug, Clone, Copy, Default, PartialEq)]
+diff --git a/packages/blitz-paint/src/render.rs b/packages/blitz-paint/src/render.rs
+index 28dd85b..95232bc 100644
+--- a/packages/blitz-paint/src/render.rs
++++ b/packages/blitz-paint/src/render.rs
+@@ -415,18 +415,34 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
+                     + layout.block_offset as f64;
+                 let text_transform =
+                     transform * Affine::translate((x * self.scale, y * self.scale));
++                let options = TextPaintOptions {
++                    scale: self.scale,
++                    brush_override: Some(Color::BLACK),
++                };
++                let context = &mut self.draw_text_context.borrow_mut();
++                let truncation = layout.truncation.as_deref();
+                 crate::text::stroke_text(
+                     scene,
+                     layout.layout.lines(),
+                     self.dom,
+                     text_transform,
+-                    TextPaintOptions {
+-                        scale: self.scale,
+-                        brush_override: Some(Color::BLACK),
+-                    },
++                    options,
+                     node.id,
+-                    &mut self.draw_text_context.borrow_mut(),
++                    truncation,
++                    context,
+                 );
++                if let Some(truncation) = truncation {
++                    crate::text::draw_ellipses(
++                        scene,
++                        &layout.layout,
++                        truncation,
++                        self.dom,
++                        text_transform,
++                        options,
++                        node.id,
++                        context,
++                    );
++                }
+             }
+         }
+         if let Some(children) = &*node.layout_children.borrow() {
+@@ -1042,9 +1058,11 @@ impl ElementCx<'_, '_> {
+ 
+             // Render inline element backgrounds (e.g. `<span style="background: ...">`)
+             // behind the text and selection highlight.
++            let truncation = text_layout.truncation.as_deref();
++            let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
+             crate::text::draw_inline_backgrounds(
+                 scene,
+-                text_layout.layout.lines(),
++                text_layout.layout.lines().take(line_count),
+                 self.context.dom,
+                 transform,
+                 self.node.id,
+@@ -1063,18 +1081,32 @@ impl ElementCx<'_, '_> {
+ 
+             // Render text
+             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
++            let options = TextPaintOptions {
++                scale: self.scale,
++                brush_override: None,
++            };
+             crate::text::stroke_text(
+                 scene,
+                 text_layout.layout.lines(),
+                 self.context.dom,
+                 transform,
+-                TextPaintOptions {
+-                    scale: self.scale,
+-                    brush_override: None,
+-                },
++                options,
+                 self.node.id,
++                truncation,
+                 &mut draw_text_context,
+             );
++            if let Some(truncation) = truncation {
++                crate::text::draw_ellipses(
++                    scene,
++                    &text_layout.layout,
++                    truncation,
++                    self.context.dom,
++                    transform,
++                    options,
++                    self.node.id,
++                    &mut draw_text_context,
++                );
++            }
+         }
+     }
+ 
+@@ -1103,6 +1135,24 @@ impl ElementCx<'_, '_> {
+             let transform = self.transform
+                 * Affine::translate((pos.x * self.scale - scroll_x, pos.y * self.scale - scroll_y));
+ 
++            if let Some(placeholder) = &input_data.placeholder
++                && input_data.editor.raw_text().is_empty()
++            {
++                crate::text::stroke_text(
++                    scene,
++                    placeholder.layout.lines(),
++                    self.context.dom,
++                    transform,
++                    TextPaintOptions {
++                        scale: self.scale,
++                        brush_override: Some(placeholder.color.as_srgb_color()),
++                    },
++                    self.node.id,
++                    None,
++                    &mut self.context.draw_text_context.borrow_mut(),
++                );
++            }
++
+             if self.node.is_focussed() {
+                 // Render selection/caret
+                 for (rect, _line_idx) in input_data.editor.selection_geometry().iter() {
+@@ -1145,6 +1195,7 @@ impl ElementCx<'_, '_> {
+                     brush_override: None,
+                 },
+                 self.node.id,
++                None,
+                 &mut draw_text_context,
+             );
+         }
+@@ -1204,6 +1255,7 @@ impl ElementCx<'_, '_> {
+                     brush_override: None,
+                 },
+                 self.node.id,
++                None,
+                 &mut draw_text_context,
+             );
+         }
+diff --git a/packages/blitz-paint/src/text/parley.rs b/packages/blitz-paint/src/text/parley.rs
+index a3cd74a..92a62ff 100644
+--- a/packages/blitz-paint/src/text/parley.rs
++++ b/packages/blitz-paint/src/text/parley.rs
+@@ -1,6 +1,9 @@
+ use anyrender::{AntiAliasing, PaintScene};
+ use blitz_dom::CopyStyleGetters;
+-use blitz_dom::{BaseDocument, NodeId, node::TextBrush};
++use blitz_dom::{
++    BaseDocument, NodeId,
++    node::{TextBrush, Truncation},
++};
+ use kurbo::{Affine, Rect};
+ use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
+ use peniko::Fill;
+@@ -80,6 +83,8 @@ pub(crate) fn draw_inline_backgrounds<'a>(
+ pub(crate) struct RunRecord {
+     pub(crate) fill_color: Color,
+     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
++    /// Glyphs at or past this x are hidden by an ellipsis.
++    pub(crate) cut_x: f32,
+ }
+ 
+ /// Reusable scratch storage for drawing text across all inline formatting contexts in a
+@@ -99,6 +104,7 @@ pub(crate) struct TextPaintOptions {
+     pub brush_override: Option<Color>,
+ }
+ 
++#[allow(clippy::too_many_arguments)]
+ pub(crate) fn stroke_text<'a>(
+     scene: &mut impl PaintScene,
+     lines: impl Iterator<Item = Line<'a, TextBrush>>,
+@@ -106,6 +112,7 @@ pub(crate) fn stroke_text<'a>(
+     transform: Affine,
+     options: TextPaintOptions,
+     inline_root_id: NodeId,
++    truncation: Option<&Truncation>,
+     context: &mut DrawTextContext,
+ ) {
+     let TextPaintOptions {
+@@ -131,7 +138,11 @@ pub(crate) fn stroke_text<'a>(
+     // ancestor chain on every run, we cache each node's resolved values here and,
+     // for each run, only resolve styles for the nodes newly descended into (popping
+     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
+-    for line in lines {
++    let line_count = truncation.map_or(usize::MAX, |t| t.line_count);
++    for (index, line) in lines.take(line_count).enumerate() {
++        let cut_x = truncation
++            .and_then(|t| t.cut_x(index))
++            .unwrap_or(f32::INFINITY);
+         // Decorations accumulated for this line, keyed by decorating box, so each box is
+         // painted once (spanning all its runs) using its own font — matching Firefox, which
+         // draws one decoration per box rather than one stepped segment per differently-sized
+@@ -196,7 +207,11 @@ pub(crate) fn stroke_text<'a>(
+             run_records.push(RunRecord {
+                 fill_color,
+                 shadows,
++                cut_x,
+             });
++            if glyph_run.offset() >= cut_x {
++                continue;
++            }
+ 
+             // Accumulate this run's contribution to each decorating box on its ancestor
+             // path. The decoration is drawn once per box after the whole line has been
+@@ -215,7 +230,7 @@ pub(crate) fn stroke_text<'a>(
+             };
+             let run_node_id = style.brush.id;
+             let run_x0 = glyph_run.offset() as f64;
+-            let run_x1 = run_x0 + glyph_run.advance() as f64;
++            let run_x1 = (run_x0 + glyph_run.advance() as f64).min(cut_x as f64);
+ 
+             for entry in stack.iter() {
+                 if entry.decoration.is_none() {
+@@ -280,7 +295,13 @@ pub(crate) fn stroke_text<'a>(
+ 
+         // Pass 3: the glyphs themselves.
+         for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform);
++            draw_glyph_run(
++                scene,
++                &glyph_run,
++                record.fill_color,
++                transform,
++                record.cut_x,
++            );
+         }
+ 
+         // Pass 4: decorations, on top of the glyphs.
+@@ -309,6 +330,43 @@ pub(crate) fn stroke_text<'a>(
+     }
+ }
+ 
++/// Draw the ellipses of `truncation`, on the baselines of the lines of `layout` they end.
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn draw_ellipses(
++    scene: &mut impl PaintScene,
++    layout: &Layout<TextBrush>,
++    truncation: &Truncation,
++    doc: &BaseDocument,
++    transform: Affine,
++    options: TextPaintOptions,
++    inline_root_id: NodeId,
++    context: &mut DrawTextContext,
++) {
++    let Some(ellipsis_line) = truncation.ellipsis.lines().next() else {
++        return;
++    };
++    let ellipsis_baseline = ellipsis_line.metrics().baseline;
++    for truncated in &truncation.lines {
++        let Some(line) = layout.get(truncated.index) else {
++            continue;
++        };
++        let offset = (
++            truncated.cut_x as f64,
++            (line.metrics().baseline - ellipsis_baseline) as f64,
++        );
++        stroke_text(
++            scene,
++            truncation.ellipsis.lines(),
++            doc,
++            transform * Affine::translate(offset),
++            options,
++            inline_root_id,
++            None,
++            context,
++        );
++    }
++}
++
+ /// The glyph runs of a line, in order (matching the order of the recorded `RunRecord`s).
+ pub(crate) fn glyph_runs<'a, 'b>(
+     line: &'b Line<'a, TextBrush>,
+@@ -319,12 +377,13 @@ pub(crate) fn glyph_runs<'a, 'b>(
+     })
+ }
+ 
+-/// Draw a glyph run's glyphs in a single colour.
++/// Draw a glyph run's glyphs before `cut_x` in a single colour.
+ pub(crate) fn draw_glyph_run(
+     scene: &mut impl PaintScene,
+     glyph_run: &GlyphRun<'_, TextBrush>,
+     color: Color,
+     transform: Affine,
++    cut_x: f32,
+ ) {
+     let run = glyph_run.run();
+     let font_size = run.font_size();
+@@ -356,11 +415,16 @@ pub(crate) fn draw_glyph_run(
+         1.0,
+         transform,
+         glyph_xform,
+-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+-            id: glyph.id as _,
+-            x: glyph.x,
+-            y: glyph.y,
+-        }),
++        // A glyph starts where its cluster does, so a hidden cluster's glyphs start at or after
++        // `cut_x`; the half unit absorbs rounding in the summed advances.
++        glyph_run
++            .positioned_glyphs()
++            .filter(|glyph| glyph.x < cut_x - 0.5)
++            .map(|glyph| anyrender::Glyph {
++                id: glyph.id as _,
++                x: glyph.x,
++                y: glyph.y,
++            }),
+         AntiAliasing::Enabled,
+     );
+ }
+diff --git a/packages/blitz-paint/src/text_decorations.rs b/packages/blitz-paint/src/text_decorations.rs
+index db60cb7..d14886c 100644
+--- a/packages/blitz-paint/src/text_decorations.rs
++++ b/packages/blitz-paint/src/text_decorations.rs
+@@ -733,7 +733,13 @@ pub(crate) fn draw_line_text_shadows(
+ 
+             let shadow_transform = transform * Affine::translate(shadow.offset);
+             for run in batch() {
+-                draw_glyph_run(scene, &run, shadow.color, shadow_transform);
++                draw_glyph_run(
++                    scene,
++                    &run,
++                    shadow.color,
++                    shadow_transform,
++                    run_records[start].cut_x,
++                );
+             }
+             if has_decorations {
+                 flush_line_decorations(
+-- 
+2.55.0.windows.3
+

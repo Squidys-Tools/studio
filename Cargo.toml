@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["vendor"]
+
+[profile.release]
+debug = false
+
+# Layout and paint are unusable unoptimized; tests build the deps at opt-level 3.
+[profile.dev.package."*"]
+opt-level = 3
+
+# Our forks of upstream crates; tools/vendor.sh rebuilds them from pins plus patches/.
+[patch.crates-io]
+stylo = { path = "vendor/stylo" }
+taffy = { path = "vendor/taffy" }

@@ -1,0 +1,21 @@
+[package]
+name = "studio"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+ab_glyph = "0.2"
+anyrender = "0.15.0"
+anyrender_vello_cpu = { version = "0.19.0", features = ["multithreading"] }
+blitz-dom = { path = "../../vendor/blitz/packages/blitz-dom", features = ["default", "floats"] }
+blitz-html = { path = "../../vendor/blitz/packages/blitz-html" }
+blitz-net = { path = "../../vendor/blitz/packages/blitz-net" }
+blitz-paint = { path = "../../vendor/blitz/packages/blitz-paint" }
+blitz-traits = { path = "../../vendor/blitz/packages/blitz-traits" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+peniko = "0.6.0"
+png = "0.18"
+rayon = "1"
+tokio = { version = "1.42", features = ["rt-multi-thread"] }
+url = "2"

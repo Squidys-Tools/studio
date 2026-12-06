@@ -1,0 +1,11 @@
+{
+  "name": "studio-tools",
+  "private": true,
+  "scripts": {
+    "reference": "electron tools/reference/capture.cjs",
+    "score": "bun tools/reference/score.ts"
+  },
+  "devDependencies": {
+    "electron": "45.5.0"
+  }
+}

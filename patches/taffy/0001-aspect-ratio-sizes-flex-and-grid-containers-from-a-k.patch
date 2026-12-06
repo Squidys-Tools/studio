@@ -1,0 +1,72 @@
+From e31147354a69b97b7b64582401268f308ec9aba1 Mon Sep 17 00:00:00 2001
+From: squidllee <***REMOVED***>
+Date: Sun, 6 Dec 2026 01:33:57 -0500
+Subject: [PATCH] aspect-ratio sizes flex and grid containers from a known
+ width or height
+
+Block layout already transferred a known size through aspect-ratio; flex and grid containers ignored it when their width came from the parent.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/compute/flexbox.rs  |  9 ++++++++-
+ src/compute/grid/mod.rs | 10 +++++++++-
+ 2 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src/compute/flexbox.rs b/src/compute/flexbox.rs
+index 9e8a1e6..db96f65 100644
+--- a/src/compute/flexbox.rs
++++ b/src/compute/flexbox.rs
+@@ -292,6 +292,13 @@ pub fn compute_flexbox_layout(
+         Size::NONE
+     };
+ 
++    // css-sizing-4: as in block layout, a known size in one axis transfers through
++    // `aspect-ratio` to the other (e.g. a stretched width gives an auto height).
++    let derived_known_dimensions = {
++        let derived = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
++        Size { width: known_dimensions.width.or(derived.width), height: known_dimensions.height.or(derived.height) }
++    };
++
+     // If both min and max in a given axis are set and max <= min then this determines the size in that axis
+     let min_max_definite_size = min_size.zip_map(max_size, |min, max| match (min, max) {
+         (Some(min), Some(max)) if max <= min => Some(min),
+@@ -300,7 +307,7 @@ pub fn compute_flexbox_layout(
+ 
+     // The size of the container should be floored by the padding and border
+     let styled_based_known_dimensions =
+-        known_dimensions.or(min_max_definite_size.or(clamped_style_size).maybe_max(padding_border_sum));
++        derived_known_dimensions.or(min_max_definite_size.or(clamped_style_size).maybe_max(padding_border_sum));
+ 
+     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
+     // is ComputeSize (and thus the container's size is all that we're interested in)
+diff --git a/src/compute/grid/mod.rs b/src/compute/grid/mod.rs
+index a4690fb..631b62b 100644
+--- a/src/compute/grid/mod.rs
++++ b/src/compute/grid/mod.rs
+@@ -133,6 +133,14 @@ fn compute_container_constants<Tree: LayoutGridContainer>(
+         Size::NONE
+     };
+ 
++    // css-sizing-4: as in block layout, a known size in one axis transfers through
++    // `aspect-ratio` to the other (e.g. a stretched width gives an auto height).
++    let derived_known_dimensions = {
++        let derived = known_dimensions.maybe_apply_aspect_ratio(aspect_ratio).maybe_clamp(min_size, max_size);
++        Size { width: known_dimensions.width.or(derived.width), height: known_dimensions.height.or(derived.height) }
++    };
++    let known_dimensions = derived_known_dimensions;
++
+     // Scrollbar gutters are reserved when the `overflow` property is set to `Overflow::Scroll`.
+     // However, the axis are switched (transposed) because a node that scrolls vertically needs
+     // *horizontal* space to be reserved for a scrollbar
+@@ -474,7 +482,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
+     debug_log!(dbg: rows.iter().map(|track| track.base_size).collect::<Vec<_>>());
+ 
+     // 6. Compute container size
+-    let resolved_style_size = known_dimensions.or(preferred_size);
++    let resolved_style_size = outer_node_size;
+     let mut container_border_box = Size {
+         width: resolved_style_size
+             .get(AbstractAxis::Inline)
+-- 
+2.55.0.windows.3
+
