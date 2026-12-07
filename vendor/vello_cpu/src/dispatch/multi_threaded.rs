@@ -472,6 +472,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     ) {
         let start = self.allocation_group.path.len() as u32;
         self.allocation_group.path.extend(path);
@@ -484,6 +485,7 @@ impl Dispatcher for MultiThreadedDispatcher {
             blend_mode,
             aliasing_threshold,
             mask,
+            text_gamma,
         });
     }
 
@@ -496,6 +498,7 @@ impl Dispatcher for MultiThreadedDispatcher {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     ) {
         let start = self.allocation_group.path.len() as u32;
         self.allocation_group.path.extend(path);
@@ -508,6 +511,7 @@ impl Dispatcher for MultiThreadedDispatcher {
             blend_mode,
             aliasing_threshold,
             mask,
+            text_gamma,
         });
     }
 
@@ -849,6 +853,7 @@ pub(crate) enum RenderTaskType {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     },
     StrokePath {
         path_range: Range<u32>,
@@ -858,6 +863,7 @@ pub(crate) enum RenderTaskType {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     },
     PushLayer {
         clip_path: Option<(Range<u32>, Affine)>,

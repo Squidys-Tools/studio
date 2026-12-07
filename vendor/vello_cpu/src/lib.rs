@@ -176,6 +176,7 @@ mod filter;
 mod record;
 #[cfg(feature = "text")]
 mod text;
+mod text_gamma;
 #[cfg(all(feature = "text", feature = "std", debug_assertions, not(doc)))]
 mod text_debug;
 mod util;

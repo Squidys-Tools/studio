@@ -136,6 +136,8 @@ pub struct RenderContext {
     pub(crate) temp_path: BezPath,
     /// Optional threshold for aliasing.
     pub(crate) aliasing_threshold: Option<u8>,
+    /// Skia-style glyph coverage correction, as a canonical luminance table index.
+    pub(crate) text_gamma: Option<u8>,
     pub(crate) encoded_paints: Vec<EncodedPaint>,
     pub(crate) filter: Option<Filter>,
     #[cfg_attr(
@@ -207,6 +209,7 @@ impl RenderContext {
             state: RenderState::default(),
             root_transforms: RootTransforms::default(),
             aliasing_threshold,
+            text_gamma: None,
             render_settings: settings,
             mask: None,
             temp_path,
@@ -283,6 +286,7 @@ impl RenderContext {
                 ctx.state.blend_mode,
                 ctx.aliasing_threshold,
                 ctx.mask.clone(),
+                ctx.text_gamma,
             );
         });
     }
@@ -308,6 +312,7 @@ impl RenderContext {
                 ctx.state.blend_mode,
                 ctx.aliasing_threshold,
                 ctx.mask.clone(),
+                ctx.text_gamma,
             );
         });
     }
@@ -349,6 +354,7 @@ impl RenderContext {
                     ctx.state.blend_mode,
                     ctx.aliasing_threshold,
                     ctx.mask.clone(),
+                    None,
                 );
             }
         });
@@ -376,6 +382,7 @@ impl RenderContext {
                 ctx.state.blend_mode,
                 ctx.aliasing_threshold,
                 ctx.mask.clone(),
+                None,
             );
         });
     }
@@ -423,6 +430,7 @@ impl RenderContext {
             self.state.blend_mode,
             self.aliasing_threshold,
             self.mask.clone(),
+            None,
         );
     }
 
@@ -480,6 +488,7 @@ impl RenderContext {
             self.state.blend_mode,
             self.aliasing_threshold,
             self.mask.clone(),
+            None,
         );
     }
 

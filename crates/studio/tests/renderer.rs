@@ -21,6 +21,40 @@ fn dark(p: [u8; 4]) -> bool {
     p[..3].iter().all(|&c| c < 128)
 }
 
+fn mean_partial_coverage(r: &Raster, x0: u32, y0: u32, x1: u32, y1: u32, light_text: bool) -> (f32, usize) {
+    let mut sum = 0.0;
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let p = r.pixel(x, y);
+            let coverage = if light_text {
+                (f32::from(p[0]) - 17.0) / (255.0 - 17.0)
+            } else {
+                (255.0 - f32::from(p[0])) / (255.0 - 17.0)
+            };
+            if (0.05..0.95).contains(&coverage) {
+                sum += coverage;
+                n += 1;
+            }
+        }
+    }
+    (if n == 0 { 0.0 } else { sum / n as f32 }, n)
+}
+
+#[test]
+fn text_mask_gamma_matches_skia_on_windows() {
+    let r = fixture("text-gamma.html", 320, 120);
+    let (light, light_n) = mean_partial_coverage(&r, 0, 0, 320, 60, true);
+    let (dark, dark_n) = mean_partial_coverage(&r, 0, 60, 320, 120, false);
+    assert!(light_n > 500 && dark_n > 500, "enough antialiased pixels: {light_n}, {dark_n}");
+    // Skia's sRGB mask correction lifts white-on-dark half-coverage toward 0.74;
+    // the glyph-edge distribution puts its mean around 0.65. Linear coverage is near 0.51.
+    assert!((0.60..=0.72).contains(&light), "white-on-dark partial coverage: {light}");
+    // Its contrast term keeps black-on-white close to linear, slightly thinner at
+    // partial coverages (around 0.48 here, versus the same uncorrected 0.51).
+    assert!((0.43..=0.53).contains(&dark), "dark-on-light partial coverage: {dark}");
+}
+
 #[test]
 fn svg_paint_comes_from_css() {
     let r = fixture("svg-paint.html", 200, 40);

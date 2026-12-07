@@ -11,6 +11,7 @@ use crate::kurbo::{Affine, BezPath, Rect, Stroke};
 use crate::peniko::{BlendMode, Fill};
 use crate::record::RecordedFill;
 use crate::region::Regions;
+use crate::text_gamma::correct_alphas;
 use core::cell::RefCell;
 use vello_common::TargetInit;
 use vello_common::color::AlphaColor;
@@ -297,8 +298,10 @@ impl Dispatcher for SingleThreadedDispatcher {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     ) {
         let strip_start = self.strip_storage.strips.len();
+        let alpha_start = self.strip_storage.alphas.len();
         let strip_storage = &mut self.strip_storage;
         self.viewport
             .with_generator_and_clip(|strip_generator, clip_path| {
@@ -311,6 +314,9 @@ impl Dispatcher for SingleThreadedDispatcher {
                     clip_path.map(|clip| clip.path),
                 );
             });
+        if let Some(index) = text_gamma {
+            correct_alphas(&mut self.strip_storage.alphas[alpha_start..], index);
+        }
         self.record_fill(strip_start, paint, blend_mode, mask);
     }
 
@@ -323,8 +329,10 @@ impl Dispatcher for SingleThreadedDispatcher {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     ) {
         let strip_start = self.strip_storage.strips.len();
+        let alpha_start = self.strip_storage.alphas.len();
         let strip_storage = &mut self.strip_storage;
         self.viewport
             .with_generator_and_clip(|strip_generator, clip_path| {
@@ -337,6 +345,9 @@ impl Dispatcher for SingleThreadedDispatcher {
                     clip_path.map(|clip| clip.path),
                 );
             });
+        if let Some(index) = text_gamma {
+            correct_alphas(&mut self.strip_storage.alphas[alpha_start..], index);
+        }
         self.record_fill(strip_start, paint, blend_mode, mask);
     }
 

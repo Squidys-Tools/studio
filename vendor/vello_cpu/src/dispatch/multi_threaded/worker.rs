@@ -5,6 +5,7 @@ use crate::Level;
 use crate::dispatch::multi_threaded::{
     RecordedCommand, RecordedCommandSender, RecordedCommandTask, RenderTask, RenderTaskType,
 };
+use crate::text_gamma::correct_alphas;
 use std::vec::Vec;
 use vello_common::clip::{ClipRef, PathDataRef};
 use vello_common::geometry::RectU16;
@@ -100,8 +101,10 @@ impl Worker {
                     blend_mode,
                     aliasing_threshold,
                     mask,
+                    text_gamma,
                 } => {
                     let start = self.strip_storage.strips.len() as u32;
+                    let alpha_start = self.strip_storage.alphas.len();
                     let path = &render_task.allocation_group.path
                         [path_range.start as usize..path_range.end as usize];
 
@@ -114,6 +117,9 @@ impl Worker {
                         path_clip.map(|clip| clip.path),
                     );
                     let end = self.strip_storage.strips.len() as u32;
+                    if let Some(index) = text_gamma {
+                        correct_alphas(&mut self.strip_storage.alphas[alpha_start..], index);
+                    }
 
                     let recorded_command = RecordedCommand::RenderPath {
                         thread_id: self.thread_id,
@@ -136,8 +142,10 @@ impl Worker {
                     stroke,
                     aliasing_threshold,
                     mask,
+                    text_gamma,
                 } => {
                     let start = self.strip_storage.strips.len() as u32;
+                    let alpha_start = self.strip_storage.alphas.len();
                     let path = &render_task.allocation_group.path
                         [path_range.start as usize..path_range.end as usize];
 
@@ -150,6 +158,9 @@ impl Worker {
                         path_clip.map(|clip| clip.path),
                     );
                     let end = self.strip_storage.strips.len() as u32;
+                    if let Some(index) = text_gamma {
+                        correct_alphas(&mut self.strip_storage.alphas[alpha_start..], index);
+                    }
 
                     let recorded_command = RecordedCommand::RenderPath {
                         thread_id: self.thread_id,

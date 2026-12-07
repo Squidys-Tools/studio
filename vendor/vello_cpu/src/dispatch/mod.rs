@@ -26,6 +26,7 @@ pub(crate) trait Dispatcher: Debug + Send {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     );
     fn stroke_path(
         &mut self,
@@ -36,6 +37,7 @@ pub(crate) trait Dispatcher: Debug + Send {
         blend_mode: BlendMode,
         aliasing_threshold: Option<u8>,
         mask: Option<Mask>,
+        text_gamma: Option<u8>,
     );
     /// Fill a pixel-aligned rectangle with the current paint.
     fn fill_rect_fast(

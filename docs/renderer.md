@@ -8,13 +8,14 @@ The bake-off rendered 12 frozen inkling states at 1440×900 ×4 with Blitz, Serv
 
 ## Forks
 
-`vendor/` holds our forks as plain source. Commit `615c95b` adds them unmodified, so `git diff 615c95b -- vendor/` shows every change we made. To move to a newer upstream, take that diff and apply it to the new release.
+`vendor/` holds our forks as plain source. Commit `615c95b` adds blitz, stylo and taffy unmodified and commit `1aa9257` adds vello_cpu, so `git diff 615c95b -- vendor/` (and `git diff 1aa9257 -- vendor/vello_cpu`) shows every change we made. To move to a newer upstream, take that diff and apply it to the new release.
 
 | Fork | Upstream | Role | Our changes |
 |---|---|---|---|
 | blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow` (ellipsis or a string, either side, RTL), and `::placeholder` on inputs and textareas, and `text-align` on single-line input values. Its paint walk also takes the layer filters in `docs/copy-format.md` and can record transformed box geometry while painting. |
 | stylo | 0.25.0 from crates.io | CSS parsing and the cascade (Firefox's style engine) | Parses `-webkit-line-clamp` in Servo mode. |
 | taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. A block container's `line-clamp` counts the lines of nested blocks and ends its height at the clamp line. |
+| vello_cpu | 0.4.0 from crates.io | CPU rasterization | Glyph coverage gets Skia's luminance-dependent sRGB mask gamma and contrast correction, matching Chromium on Windows. |
 
 Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fixture in `fixtures/renderer/`. Run them with `cargo test --release`. Unoptimized layout is too slow to test.
 
@@ -24,10 +25,10 @@ Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fix
 
 | | mismatch | SSIM |
 |---|---|---|
-| worst state (query-partial) | 1.64% | 0.950 |
-| typical card grid (rest) | 1.10% | 0.960 |
-| detail views | 0.34 to 0.37% | 0.98 |
+| worst state (query-partial) | 1.60% | 0.950 |
+| typical card grid (rest) | 1.07% | 0.960 |
+| detail views | 0.30 to 0.32% | 0.98 |
 
 ## Known gaps
 
-- **Text gamma.** Light text on dark backgrounds renders thinner than in Chromium, and accounts for most of the remaining mismatch (about 7% of text pixels).
+- **Text rasterization.** Light-on-dark coverage now uses Skia's mask correction. The remaining text mismatch is the finer detail of glyph positioning, hinting and antialiasing; it is still about 7% of text pixels on the card-grid states.

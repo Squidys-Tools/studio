@@ -12,6 +12,7 @@
 //! any GPU upload step.
 
 use crate::render::DEFAULT_GLYPH_ATLAS_SIZE;
+use crate::text_gamma::table_index;
 use crate::{
     Image, ImageSource, PaintType, Pixmap, RasterizerSettings, RenderContext, RenderMode,
     RenderSettings, Resources, TargetInit, color, kurbo, peniko,
@@ -224,7 +225,16 @@ impl<'a> CpuGlyphRunBackend<'a> {
     where
         Glyphs: Iterator<Item = Glyph> + Clone,
     {
-        let atlas_cacher = if self.atlas_cache_enabled {
+        // Shape glyph coverage like Chromium's Skia does for A8 masks. Atlas-cached
+        // glyphs are tintable masks shared between colors, so they cannot carry this
+        // color-dependent correction; fall back to direct rasterization while it applies.
+        let text_gamma = match self.ctx.paint() {
+            PaintType::Solid(color) => Some(table_index(*color)),
+            _ => None,
+        };
+        let previous_gamma = self.ctx.text_gamma;
+        self.ctx.text_gamma = text_gamma;
+        let atlas_cacher = if self.atlas_cache_enabled && text_gamma.is_none() {
             self.resources
                 .ensure_glyph_resources(self.ctx.render_settings.level);
             let glyph_resources = self
@@ -245,7 +255,9 @@ impl<'a> CpuGlyphRunBackend<'a> {
             self.resources.glyph_prep_cache.as_mut(),
             atlas_cacher,
         );
-        render(&mut glyph_run, self.ctx)
+        let result = render(&mut glyph_run, self.ctx);
+        self.ctx.text_gamma = previous_gamma;
+        result
     }
 }
 
