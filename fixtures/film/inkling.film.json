@@ -1,0 +1,171 @@
+{
+  "id": "inkling",
+  "title": "inkling — Keep everything",
+  "duration": 34,
+  "params": {
+    "macroDistance": { "label": "Macro distance", "value": 64, "min": 40, "max": 160, "step": 1, "unit": "pt" },
+    "macroFocal": { "label": "Macro focal length", "value": 85, "min": 50, "max": 105, "step": 1, "unit": "mm" },
+    "macroElevation": { "label": "Macro elevation", "value": 54, "min": 30, "max": 85, "step": 0.5, "unit": "°" },
+    "pullDistance": { "label": "Pull-back distance", "value": 1150, "min": 800, "max": 1800, "step": 10, "unit": "pt" },
+    "wideFocal": { "label": "Wide focal length", "value": 33, "min": 24, "max": 50, "step": 1, "unit": "mm" },
+    "wideElevation": { "label": "Wide elevation", "value": 58, "min": 40, "max": 75, "step": 0.5, "unit": "°" },
+    "wideRoll": { "label": "Camera roll", "value": -3, "min": -8, "max": 8, "step": 0.1, "unit": "°" },
+    "pushDistance": { "label": "Push-in distance", "value": 340, "min": 200, "max": 700, "step": 5, "unit": "pt" },
+    "pushFocal": { "label": "Push-in focal length", "value": 40, "min": 28, "max": 60, "step": 1, "unit": "mm" },
+    "blotBlur": { "label": "Macro aperture", "value": 0.5, "min": 0.05, "max": 1, "step": 0.01 },
+    "wideBlur": { "label": "Wide aperture", "value": 0.03, "min": 0, "max": 0.4, "step": 0.005 },
+    "heroBlur": { "label": "Push-in aperture", "value": 0.012, "min": 0, "max": 0.3, "step": 0.001 },
+    "keySigma": { "label": "Key light pool", "value": 620, "min": 300, "max": 1200, "step": 10, "unit": "pt" },
+    "exposure": { "label": "Exposure", "value": 0.72, "min": 0.4, "max": 1.6, "step": 0.01, "unit": "×" },
+    "bloom": { "label": "Bloom", "value": 0.22, "min": 0, "max": 0.8, "step": 0.01 },
+    "shoulder": { "label": "Shoulder", "value": 0.7, "min": 0, "max": 1.5, "step": 0.05 }
+  },
+  "base": {
+    "camera.focalLength": 50,
+    "camera.distance": 1150,
+    "camera.elevation": 58,
+    "camera.azimuth": -16,
+    "camera.roll": -3,
+    "camera.target": [720, 450],
+    "dof.focusDistance": "focus(window.lift)",
+    "dof.blur": 0.05,
+    "light.centre": [460, 650],
+    "light.sigma": 620,
+    "light.edge": 0.85,
+    "light.peak": 1.08,
+    "grade.exposure": "$exposure",
+    "grade.bloom": "$bloom",
+    "grade.shoulder": "$shoulder",
+    "grade.vignette": 0.6,
+    "grade.grain": 0.05,
+    "grade.fade": "ramp(t, 24.4, 25.8)",
+    "window.subpixel": 1,
+    "window.glassSheen": 0.01,
+    "window.lift": 30,
+    "twinTime": "min(t, 25.6)"
+  },
+  "modifiers": {
+    "camera.distance": "value - 4 * t",
+    "camera.azimuth": "value - 0.12 * t"
+  },
+  "poses": {
+    "blot": {
+      "camera.target": [28, 29.5],
+      "camera.distance": "$macroDistance",
+      "camera.focalLength": "$macroFocal",
+      "camera.elevation": "$macroElevation",
+      "camera.azimuth": -14,
+      "camera.roll": -3.2,
+      "light.centre": [28, 29.5],
+      "light.sigma": 260,
+      "light.edge": 0.66,
+      "light.peak": 1.14,
+      "dof.blur": "$blotBlur"
+    },
+    "wide": {
+      "camera.target": [700, 440],
+      "camera.distance": "$pullDistance",
+      "camera.focalLength": "$wideFocal",
+      "camera.elevation": "$wideElevation",
+      "camera.azimuth": -16,
+      "camera.roll": "$wideRoll",
+      "light.centre": [460, 650],
+      "light.sigma": "$keySigma",
+      "light.edge": 0.85,
+      "light.peak": 1.08,
+      "dof.blur": "$wideBlur"
+    },
+    "capture": { "extends": "wide", "camera.target": [690, 320], "camera.distance": 950, "camera.azimuth": -15, "light.centre": [520, 480] },
+    "describe": { "extends": "capture", "camera.target": [640, 140], "camera.distance": 580, "camera.azimuth": -15.8, "light.centre": [560, 380] },
+    "hero": {
+      "extends": "describe",
+      "camera.target": [402, 251],
+      "camera.distance": "$pushDistance",
+      "camera.focalLength": "$pushFocal",
+      "camera.azimuth": -14.5,
+      "camera.roll": "$wideRoll - 1",
+      "light.centre": [402, 251],
+      "light.sigma": 520,
+      "light.edge": 0.8,
+      "light.peak": 1.1,
+      "dof.blur": "$heroBlur"
+    }
+  },
+  "shots": [
+    {
+      "id": "blot",
+      "name": "Blot",
+      "start": 0,
+      "pose": "blot",
+      "defs": { "breathe": "sin(pi * u)" },
+      "set": {
+        "camera.distance": "blot.camera.distance + 6 - 6 * inOutCubic(u)",
+        "camera.azimuth": "blot.camera.azimuth + breathe * sin(t * 0.9) * 1.6",
+        "camera.target.x": "blot.camera.target.x + breathe * sin(t * 0.55) * 1.3",
+        "camera.target.y": "blot.camera.target.y + breathe * cos(t * 0.42) * 0.9"
+      }
+    },
+    {
+      "id": "pull",
+      "name": "Pull back",
+      "start": 4,
+      "move": { "from": "blot", "to": "wide", "k": "inOutCubic(u)" },
+      "set": { "dof.blur": "lerp($wideBlur, $blotBlur, pow(1 - u, 5))" }
+    },
+    { "id": "capture", "name": "Capture", "start": 9.5, "move": { "from": "wide", "to": "capture", "k": "inOutCubic(min(local / 2.2, 1))" } },
+    { "id": "describe", "name": "Describe", "start": 14.9, "move": { "from": "capture", "to": "describe", "k": "inOutCubic(min(local / 2.6, 1))" } },
+    { "id": "found", "name": "Found", "start": 19.9, "move": { "from": "describe", "to": "hero", "k": "outCubic(min(local / 6.4, 1))" } },
+    {
+      "id": "black",
+      "name": "Black",
+      "start": 25.2,
+      "move": { "from": "describe", "to": "hero", "k": "outCubic(min((t - shots.found.start) / 6.4, 1))" },
+      "titles": [
+        { "text": "Keep everything. Find it by describing it.", "opacity": "ramp(t, 26.6, 27.6)", "style": "headline" },
+        { "text": "getinkling.dev", "opacity": "ramp(t, 28.8, 29.8)", "style": "url" }
+      ]
+    }
+  ],
+  "cues": [
+    { "at": 0.4, "track": "ticks", "gain": 0.9 },
+    { "at": 1.2, "track": "ticks", "gain": 0.9 },
+    { "at": 2.0, "track": "ticks", "gain": 0.9 },
+    { "at": 2.8, "track": "ticks", "gain": 0.9 },
+    { "at": 3.6, "track": "ticks", "gain": 0.9 },
+    { "at": 4.4, "track": "ticks", "gain": 0.9 },
+    { "at": 5.2, "track": "ticks", "gain": 0.9 },
+    { "at": 6.0, "track": "ticks", "gain": 0.9 },
+    { "at": 6.8, "track": "ticks", "gain": 0.55 },
+    { "at": 7.6, "track": "ticks", "gain": 0.55 },
+    { "at": 8.4, "track": "ticks", "gain": 0.55 },
+    { "at": 9.2, "track": "ticks", "gain": 0.55 },
+    { "at": 10.0, "track": "ticks", "gain": 0.55 },
+    { "at": 10.8, "track": "ticks", "gain": 0.55 },
+    { "at": 11.6, "track": "ticks", "gain": 0.55 },
+    { "at": 12.4, "track": "ticks", "gain": 0.55 },
+    { "at": 13.2, "track": "ticks", "gain": 0.55 },
+    { "at": 13.9, "track": "ticks", "gain": 0.55 },
+    { "at": 14.6, "track": "ticks", "gain": 0.55 },
+    { "at": 15.3, "track": "ticks", "gain": 0.55 },
+    { "at": 16.0, "track": "ticks", "gain": 0.55 },
+    { "at": 16.7, "track": "ticks", "gain": 0.55 },
+    { "at": 17.4, "track": "ticks", "gain": 0.55 },
+    { "at": 23.5, "track": "ticks", "gain": 0.55 },
+    { "at": "309 / 24", "track": "ink", "gain": 1 },
+    { "at": "shots.found.start - 2.4", "track": "swell", "note": "root", "gain": 1 },
+    { "at": "shots.found.start", "track": "swell", "note": "found", "gain": 1 }
+  ],
+  "script": {
+    "actions": [
+      { "at": 0.5, "do": "pointer", "to": [1010, 560], "duration": 1.2 },
+      { "at": 11.2, "do": "pointer", "to": [500, 230], "duration": 1.0 },
+      { "at": 12.8, "do": "capture", "url": "https://tides.example/harbor", "title": "Tide tables for the harbor" },
+      { "at": 13.7, "do": "pointer", "to": [841, 36], "duration": 1.0 },
+      { "at": 14.7, "do": "click", "target": "@search-pill" },
+      { "id": "query", "at": 15.9, "do": "type", "target": "@search-field", "text": "in the rain", "cps": 10 },
+      { "at": "script.query.end + 0.5", "do": "key", "key": "Enter" },
+      { "at": 19.4, "do": "pointer", "to": [304, 363], "duration": 1.6 },
+      { "at": 21.8, "do": "pointer", "to": [420, 760], "duration": 1.0 }
+    ]
+  }
+}

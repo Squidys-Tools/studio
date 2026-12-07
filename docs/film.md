@@ -1,0 +1,37 @@
+# Films
+
+The film core (`crates/film`) turns a film file into the frame state at any time. It is pure: the same film, params, anchors and time always give the same state. The agent-facing surface over it (CLI, op stream or edited file) is still being chosen; this page describes the data underneath.
+
+## A film
+
+A film is JSON. Every value is a number, an expression string, or `[x, y]`. Keys into the frame state are flat dotted paths such as `camera.distance` or `light.centre`; `camera.target` and `light.centre` are vectors.
+
+| Key | What it holds |
+|---|---|
+| `duration`, `params` | Length in seconds; named numbers with a range, overridable per render. |
+| `defs` | Named expressions any other expression can read. |
+| `base` | A value for every frame state field. A shot changes only what it names. |
+| `modifiers` | Applied after the shot to one field each, reading the shot's result as `value`, e.g. a slow drift `value - 4 * t`. |
+| `poses` | Named bundles of fields. `extends` inherits another pose; a missing field falls back to `base`. |
+| `shots` | `id`, `start`, then a `pose` or a `move` (`from`, `to`, `k`), plus `set`, `defs` and `titles`. A shot ends where the next starts. |
+| `cues` | Sound cues on film time. Typing and key presses in `script` add `keys` cues themselves. |
+| `script` | What happens in the copy: `pointer`, `click`, `type`, `key`, `capture`, `scroll`, `navigate`, each at a time. |
+
+A `move` lerps every field either pose sets by `k`, so one ease drives camera, light and blur together. `set` overrides any field for the shot.
+
+## Expressions
+
+`+ - * /`, parentheses, and:
+
+- **Time:** `t` (film seconds), and inside a shot `u` (0 to 1 through it), `local` (seconds into it) and `duration`.
+- **Names:** `$param`, a def, `pose.field` (for example `blot.camera.distance`), `shots.<id>.start|end|duration`, `script.<id>.at|end` for an action with an `id`, and any frame state field, read after this frame's shot and modifiers.
+- **Anchors:** `@name` is the centre of a copy's `data-anchor` element in twin CSS px, from the `boxes.json` that `studio copy` writes; `@name.left`, `.top`, `.right`, `.bottom`, `.width`, `.height`, `.x` and `.y` read one number.
+- **Functions:** `sin cos tan abs sqrt floor ceil round min max pow clamp clamp01 lerp vec`, the eases `linear inCubic outCubic inOutCubic`, `progress(x, a, b)` (linear 0 to 1 over `a..b`), `ramp(x, a, b)` (the same, eased in and out), and `focus(lift)`, the lens-to-target distance for this frame's camera.
+
+Times in `cues` and `script` are fixed, so `t`, `u` and frame state are not available there.
+
+## Checking
+
+`check` reports every problem as one line, `location: message`, located at the key as written and with a suggestion for a misspelt name. It checks structure, then evaluates every frame, the cues and the script, so a cycle, an unknown name or a bad call fails before a render. Without a copy loaded, anchors read as empty boxes and are not checked.
+
+`fixtures/film/inkling.film.json` is inkling's trailer ported to this format. `tools/reference/film-golden.ts` samples the original closure-based film, and `crates/film/tests/inkling.rs` holds the port to it within 1e-9, with default and overridden params, including the cue list.
