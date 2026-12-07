@@ -176,6 +176,21 @@ fn input_values_follow_text_align() {
     assert!(count(&r, 160, 120, 220, 160, dark) > 0, "end: at the right");
 }
 
+fn x_extent(r: &Raster, x0: u32, y0: u32, x1: u32, y1: u32, f: impl Fn([u8; 4]) -> bool) -> Option<(u32, u32)> {
+    let mut minmax: Option<(u32, u32)> = None;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if f(r.pixel(x, y)) {
+                minmax = Some(match minmax {
+                    Some((min, max)) => (min.min(x), max.max(x)),
+                    None => (x, x),
+                });
+            }
+        }
+    }
+    minmax
+}
+
 fn copy_fixture(name: &str, w: u32, h: u32) -> studio::copy::CopyRender {
     studio::copy::render(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/renderer").join(name), w, h, 1.0)
 }
@@ -331,6 +346,28 @@ fn container_query_fixture_has_no_dropped_css() {
 }
 
 #[test]
+fn inline_size_containers_do_not_answer_block_axis_queries_or_cqh() {
+    let r = fixture("container-query-axes.html", 240, 240);
+    let red = [0xe0, 0x30, 0x30];
+    let green = [0x30, 0xa0, 0x30];
+    let blue = [0x30, 0x30, 0xe0];
+    let white = [0xff, 0xff, 0xff];
+    assert!(near(r.pixel(10, 10), green), "min-height falls through to the outer size container: {:?}", r.pixel(10, 10));
+    assert!(near(r.pixel(10, 90), red), "min-height does not match the inline-size container: {:?}", r.pixel(10, 90));
+    assert!(near(r.pixel(5, 35), blue), "nested 50cqh inside the outer size container: {:?}", r.pixel(5, 35));
+    assert!(near(r.pixel(5, 65), white), "nested 50cqh ends at half of 80px: {:?}", r.pixel(5, 65));
+    assert!(near(r.pixel(5, 160), blue), "50cqh without a block-axis container uses the viewport: {:?}", r.pixel(5, 160));
+    assert!(near(r.pixel(5, 215), blue), "50cqh viewport fallback reaches 220px: {:?}", r.pixel(5, 215));
+    assert!(near(r.pixel(5, 225), white), "50cqh viewport fallback ends at 220px: {:?}", r.pixel(5, 225));
+}
+
+#[test]
+fn container_query_axes_css_is_supported() {
+    let report = check_fixture("container-query-axes.html", 240, 240);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+#[test]
 fn container_type_size_excludes_contents_from_auto_size() {
     let r = fixture("container-size-containment.html", 120, 90);
     // The child is laid out and overflows, but the container's automatic content
@@ -373,6 +410,43 @@ fn text_wrap_balance_rebreaks_to_even_lines() {
     assert!(count(&r, 100, 2, 150, 18, dark) > 0, "greedy control has bbbb on line one");
     assert_eq!(count(&r, 100, 52, 150, 68, dark), 0, "balanced first line ends after aaaaaaaa");
     assert!(count(&r, 4, 52, 90, 68, dark) > 0, "balanced first line still has aaaaaaaa");
+}
+
+#[test]
+fn text_wrap_balance_aligns_in_the_full_available_width() {
+    let r = fixture("text-wrap-balance-align.html", 320, 180);
+    for (kind, reference_y, balanced_y) in [
+        ("center first line", 0, 30),
+        ("center second line", 10, 40),
+        ("right first line", 60, 90),
+        ("right second line", 70, 100),
+        ("justified first line", 120, 150),
+    ] {
+        let reference = x_extent(&r, 0, reference_y, 320, reference_y + 10, dark).unwrap();
+        let balanced = x_extent(&r, 0, balanced_y, 320, balanced_y + 10, dark).unwrap();
+        assert!(
+            reference.0.abs_diff(balanced.0) <= 1 && reference.1.abs_diff(balanced.1) <= 1,
+            "{kind}: balanced extent {balanced:?} != reference extent {reference:?}"
+        );
+    }
+}
+
+#[test]
+fn text_wrap_balance_aligns_within_float_narrowed_line_boxes() {
+    let r = fixture("text-wrap-balance-float.html", 320, 120);
+    for (reference_y, balanced_y) in [(0, 30), (10, 40)] {
+        let reference = x_extent(&r, 0, reference_y, 320, reference_y + 10, dark).unwrap();
+        let balanced = x_extent(&r, 0, balanced_y, 320, balanced_y + 10, dark).unwrap();
+        assert!(
+            reference.0.abs_diff(balanced.0) <= 1 && reference.1.abs_diff(balanced.1) <= 1,
+            "line beside a float: balanced extent {balanced:?} != reference extent {reference:?}"
+        );
+    }
+    for (reference_y, floated_box_y) in [(60, 90), (70, 100)] {
+        let reference = x_extent(&r, 0, reference_y, 320, reference_y + 10, dark).unwrap();
+        let floated_box = x_extent(&r, 0, floated_box_y, 320, floated_box_y + 10, dark).unwrap();
+        assert_eq!(floated_box, reference, "a floated box in the text opts out of balancing");
+    }
 }
 
 #[test]

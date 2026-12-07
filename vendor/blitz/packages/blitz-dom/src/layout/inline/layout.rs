@@ -1,5 +1,5 @@
 use blitz_traits::node_id::NodeId;
-use parley::{AlignmentOptions, BreakReason, IndentOptions};
+use parley::{AlignmentOptions, BreakReason, IndentOptions, YieldData};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style::values::specified::text::{TextOverflowSide, TextWrapStyle};
 use style::values::{
@@ -16,7 +16,7 @@ use taffy::{
 };
 
 #[cfg(feature = "floats")]
-use parley::{BreakerState, LineBreakData, YieldData};
+use parley::{BreakerState, LineBreakData};
 #[cfg(feature = "floats")]
 use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
 
@@ -60,6 +60,24 @@ fn balanced_max_advance(layout: &mut parley::Layout<TextBrush>, max_advance: f32
     }
     *layout = unbroken;
     high
+}
+
+#[cfg(not(feature = "floats"))]
+fn break_lines_with_alignment_width(
+    layout: &mut parley::Layout<TextBrush>,
+    break_max_advance: f32,
+    alignment_max_advance: f32,
+) {
+    let mut breaker = layout.break_lines();
+    let state = breaker.state_mut();
+    state.set_layout_max_advance(break_max_advance);
+    state.set_line_max_advance(break_max_advance);
+    while let Some(yield_data) = breaker.break_next() {
+        if matches!(yield_data, YieldData::LineBreak(_)) {
+            breaker.set_prior_line_width(alignment_max_advance);
+        }
+    }
+    breaker.finish();
 }
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
@@ -147,11 +165,16 @@ struct PendingFloat {
 #[cfg(feature = "floats")]
 const FIT_TOLERANCE: f32 = 0.001;
 
+#[cfg(feature = "floats")]
+fn line_slot_max_advance(slot: &ContentSlot, scale: f32, slack: f32, max_advance: f32) -> f32 {
+    (slot.width * scale + slack).min(max_advance)
+}
+
 /// Lay out the next line into `slot` (content-box relative, in CSS px)
 #[cfg(feature = "floats")]
 fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack: f32) {
     // With huge insets, f32 rounding can make the slot slightly wider than the layout
-    let max_advance = (slot.width * scale + slack).min(state.layout_max_advance());
+    let max_advance = line_slot_max_advance(slot, scale, slack, state.layout_max_advance());
     state.set_line_max_advance(max_advance);
     state.set_line_x(slot.x * scale);
     state.set_line_y((slot.y * scale) as f64);
@@ -851,6 +874,7 @@ impl LayoutPassState<'_> {
                 .boxes
                 .iter()
                 .any(|b| b.kind == InlineLayoutBoxKind::Floated);
+        let unbalanced_max_advance = max_advance;
         let max_advance = if balance {
             balanced_max_advance(&mut inline_layout.layout, max_advance)
         } else {
@@ -859,7 +883,15 @@ impl LayoutPassState<'_> {
 
         #[cfg(not(feature = "floats"))]
         {
-            inline_layout.layout.break_all_lines(Some(max_advance));
+            if balance {
+                break_lines_with_alignment_width(
+                    &mut inline_layout.layout,
+                    max_advance,
+                    unbalanced_max_advance,
+                );
+            } else {
+                inline_layout.layout.break_all_lines(Some(max_advance));
+            }
         }
 
         // Out-of-flow candidates bubbled up from this container and its in-flow subtree.
@@ -914,6 +946,19 @@ impl LayoutPassState<'_> {
                             set_line_slot(breaker.state_mut(), &line_slot, scale, slack);
                             line_start_state = has_active_floats.then(|| breaker.state().clone());
                             continue;
+                        }
+                        if balance {
+                            let alignment_width = if has_active_floats {
+                                line_slot_max_advance(
+                                    &line_slot,
+                                    scale,
+                                    slack,
+                                    unbalanced_max_advance,
+                                )
+                            } else {
+                                unbalanced_max_advance
+                            };
+                            breaker.set_prior_line_width(alignment_width);
                         }
                         line_bottoms[line_count_so_far % 2] = line_break_data.line_y_end;
                         line_count_so_far += 1;
