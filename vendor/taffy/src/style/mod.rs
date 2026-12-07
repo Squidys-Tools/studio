@@ -550,6 +550,13 @@ impl Contain {
     /// effects don't affect layout.
     /// <https://drafts.csswg.org/css-contain-2/#containment-paint>
     pub const PAINT: Contain = Contain(1 << 1);
+    /// Inline-size containment: the box's automatic inline size ignores its contents.
+    /// <https://drafts.csswg.org/css-contain-2/#containment-inline-size>
+    pub const INLINE_SIZE: Contain = Contain(1 << 2);
+    /// Block-size containment: the box's automatic block size ignores its contents.
+    pub const BLOCK_SIZE: Contain = Contain(1 << 3);
+    /// Size containment in both axes.
+    pub const SIZE: Contain = Contain(Contain::INLINE_SIZE.0 | Contain::BLOCK_SIZE.0);
     /// The containment implied by `contain: content` (`layout paint`, ignoring style containment)
     pub const CONTENT: Contain = Contain(Contain::LAYOUT.0 | Contain::PAINT.0);
 
@@ -639,6 +646,8 @@ impl crate::util::parse::FromCss for Contain {
                 },
                 "layout" => (Contain::LAYOUT, Contain::LAYOUT.0),
                 "paint" => (Contain::PAINT, Contain::PAINT.0),
+                "size" => (Contain::SIZE, Contain::SIZE.0),
+                "inline-size" => (Contain::INLINE_SIZE, Contain::INLINE_SIZE.0),
                 // `style` containment has no layout effect: accept and ignore it so that real
                 // CSS values round-trip
                 "style" => (Contain::NONE, STYLE_BIT),

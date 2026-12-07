@@ -1,0 +1,12 @@
+<!doctype html><style>
+body{margin:0;background:#fff}
+.probe{width:20px;height:20px;background:#e03030;margin-bottom:5px}
+.childprobe:has(>.hit){background:#3030e0}
+.descprobe:has(.deep){background:#30a030}
+.sibprobe:has(+.after){background:#e09000}
+.noprobe:has(.missing){background:#000}
+</style>
+<div class="probe childprobe"><span class="hit"></span></div>
+<div class="probe descprobe"><span><b class="deep"></b></span></div>
+<div class="probe sibprobe"></div><span class="after"></span>
+<div class="probe noprobe"></div>

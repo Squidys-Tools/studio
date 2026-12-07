@@ -1,7 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use parley::{AlignmentOptions, BreakReason, IndentOptions};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
-use style::values::specified::text::TextOverflowSide;
+use style::values::specified::text::{TextOverflowSide, TextWrapStyle};
 use style::values::{
     computed::{BaselineSource, CSSPixelLength, Contain},
     generics::text::GenericTextIndent,
@@ -28,6 +28,39 @@ use crate::node::{
     InlineLayoutBoxKind, NodeFlags, TextBrush, TextLayout, TruncatedLine, Truncation,
 };
 use crate::text::parley::stylo_to_parley;
+
+/// Rebreak `layout` at the narrowest width that keeps its line count, as Chromium does
+/// for `text-wrap: balance` (limited to six lines). The input layout is restored to
+/// its unbroken state before returning the width to use for the real line-breaking pass.
+fn balanced_max_advance(layout: &mut parley::Layout<TextBrush>, max_advance: f32) -> f32 {
+    let unbroken = layout.clone();
+    layout.break_all_lines(Some(max_advance));
+    let line_count = layout.len();
+    if !(2..=6).contains(&line_count) {
+        *layout = unbroken;
+        return max_advance;
+    }
+
+    let average_advance = layout
+        .lines()
+        .map(|line| line.metrics().advance)
+        .sum::<f32>()
+        / line_count as f32;
+    let mut low = average_advance * 0.8;
+    let mut high = max_advance;
+    for _ in 0..16 {
+        let mid = (low + high) / 2.0;
+        let mut trial = unbroken.clone();
+        trial.break_all_lines(Some(mid));
+        if trial.len() == line_count {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    *layout = unbroken;
+    high
+}
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
 /// Taffy's convention is that the parent subtracts a child's margins from the available space
@@ -809,6 +842,20 @@ impl LayoutPassState<'_> {
                 last_line_alignment,
             },
         );
+
+        let text_wrap_style = self.nodes[node_id]
+            .primary_styles()
+            .map(|s| s.clone_text_wrap_style());
+        let balance = text_wrap_style == Some(TextWrapStyle::Balance)
+            && !inline_layout
+                .boxes
+                .iter()
+                .any(|b| b.kind == InlineLayoutBoxKind::Floated);
+        let max_advance = if balance {
+            balanced_max_advance(&mut inline_layout.layout, max_advance)
+        } else {
+            max_advance
+        };
 
         #[cfg(not(feature = "floats"))]
         {

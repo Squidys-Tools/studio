@@ -1,0 +1,13 @@
+<!doctype html><style>
+body{margin:0;background:#fff}
+.flex{position:absolute;display:flex;container-type:size;padding:10px;background:#e03030}
+.row{left:0;top:0}
+.column{left:120px;top:0;flex-direction:column}
+.inline-row{left:0;top:100px;container-type:inline-size}
+.inline-column{left:120px;top:100px;flex-direction:column;container-type:inline-size}
+.child{width:80px;height:50px;background:#3030e0;flex:none}
+</style>
+<div class="flex row"><div class="child"></div></div>
+<div class="flex column"><div class="child"></div></div>
+<div class="flex row inline-row"><div class="child"></div></div>
+<div class="flex column inline-column"><div class="child"></div></div>

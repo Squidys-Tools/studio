@@ -23,7 +23,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::specified::align::{AlignFlags, ContentDistribution};
     pub(crate) use style::values::specified::border::BorderStyle;
     pub(crate) use style::values::specified::box_::{
-        Display, DisplayInside, DisplayOutside, Overflow,
+        ContainerType, Display, DisplayInside, DisplayOutside, Overflow,
     };
     pub(crate) use style::values::specified::position::GridTemplateAreas;
     pub(crate) use style::values::specified::position::NamedArea;
@@ -432,6 +432,11 @@ pub fn contain(input: stylo::Contain, display: stylo::Display) -> taffy::Contain
     }
     if input.contains(stylo::Contain::PAINT) {
         result |= taffy::Contain::PAINT;
+    }
+    if input.contains(stylo::Contain::SIZE) {
+        result |= taffy::Contain::SIZE;
+    } else if input.contains(stylo::Contain::INLINE_SIZE) {
+        result |= taffy::Contain::INLINE_SIZE;
     }
     result
 }
