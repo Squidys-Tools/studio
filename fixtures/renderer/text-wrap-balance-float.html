@@ -1,0 +1,15 @@
+<!doctype html><style>
+body{margin:0;background:#fff;font:10px/10px monospace;color:#000}
+.case{display:flow-root;margin:0 0 10px}
+.float{float:left;width:40px;height:20px;background:#e09000}
+p{width:45ch;margin:0}
+.center{text-align:center}
+.reference{text-wrap:wrap}
+.balance{text-wrap:balance}
+.floatbit{float:left;width:1px;height:1px}
+#exclusion{margin-top:10px}
+</style>
+<div class="case"><div class="float"></div><p class="center reference">aaaa bbbb cccc dddd eeee<br>ffff gggg hhhh iiii jjjj</p></div>
+<div class="case"><div class="float"></div><p class="center balance">aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj</p></div>
+<p class="reference"><span class="floatbit"></span>aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj</p>
+<p class="balance" id="exclusion"><span class="floatbit"></span>aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj</p>

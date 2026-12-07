@@ -1,0 +1,16 @@
+<!doctype html><style>
+body{margin:0;background:#fff}
+.outer{box-sizing:border-box;width:220px;height:80px;container-type:size}
+.inner{box-sizing:border-box;width:180px;height:20px;container-type:inline-size}
+.standalone{height:100px}
+.target,.unit{display:block;width:20px;background:#e03030}
+.target{height:20px}
+.unit{width:10px;background:#3030e0}
+@container (min-height:50px){
+  .target{background:#30a030}
+}
+.nested-unit{height:50cqh}
+.fallback-unit{height:50cqh}
+</style>
+<div class="outer"><div class="inner"><div class="target"></div><div class="unit nested-unit"></div></div></div>
+<div class="inner standalone"><div class="target"></div><div class="unit fallback-unit"></div></div>
