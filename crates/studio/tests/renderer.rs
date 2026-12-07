@@ -315,6 +315,7 @@ fn copy_check_reports_dropped_css() {
                 "invalid value",
                 1
             ),
+            ("<style>", 11, 1, None, None, None, "invalid rule", 1),
             (
                 "computed",
                 0,
@@ -333,11 +334,14 @@ fn copy_check_reports_dropped_css() {
         "error style=\"\":1:14 inline-made-up: 1px dropped: unsupported property ×2
 "
     ));
-    assert!(text.ends_with("copy check: 5 errors, 0 warnings
+    assert!(text.ends_with("copy check: 6 errors, 0 warnings
 "));
+    // A rule prelude is reported whole, not split at its pseudo-element's colons.
+    assert!(text.contains("error <style>:11:1 .card::-webkit-made-up dropped: invalid rule
+"), "{text}");
     let json = studio::copy::check_json(&report);
     assert!(json.starts_with("{\"errors\":[{"));
-    assert!(json.ends_with("\"summary\":{\"errors\":5,\"warnings\":0}}"));
+    assert!(json.ends_with("\"summary\":{\"errors\":6,\"warnings\":0}}"));
 }
 
 #[test]

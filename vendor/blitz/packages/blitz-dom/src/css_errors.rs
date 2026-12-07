@@ -130,8 +130,18 @@ impl CssParseError {
                 (CssErrorKind::InvalidRule, None, String::new())
             }
         };
-        let declaration = declaration.trim().trim_end_matches(';').trim().to_string();
-        let (property, value) = split_declaration(&declaration);
+        let declaration = declaration.trim().trim_end_matches([';', '{']).trim().to_string();
+        // Only declarations are `property: value`; a rule prelude or selector also
+        // contains colons (`a:hover`, `::-webkit-scrollbar`) and must stay whole.
+        let is_declaration = matches!(
+            error,
+            ContextualParseError::UnsupportedPropertyDeclaration(..)
+        ) || kind == CssErrorKind::UnsupportedDescriptor;
+        let (property, value) = if is_declaration {
+            split_declaration(&declaration)
+        } else {
+            (None, None)
+        };
         Self {
             source,
             line: location.line + 1,
