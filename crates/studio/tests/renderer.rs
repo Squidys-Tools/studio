@@ -789,6 +789,25 @@ fn copy_check_reports_dropped_css() {
 }
 
 #[test]
+fn copy_check_resize_none_is_a_note_even_on_a_textarea() {
+    // Blitz paints no resize grip, so only a value that makes Chromium paint one is an error.
+    let report = check_fixture("copy-check-resize.html", 240, 120);
+    let props = |findings: &[studio::copy::CssCheckError]| {
+        findings
+            .iter()
+            .map(|f| (f.property.clone(), f.value.clone()))
+            .collect::<Vec<_>>()
+    };
+    let resize = |value: &str| (Some("resize".to_string()), Some(value.to_string()));
+    assert_eq!(props(&report.notes), vec![resize("none")], "{report:?}");
+    assert_eq!(
+        props(&report.errors),
+        vec![resize("vertical")],
+        "{report:?}"
+    );
+}
+
+#[test]
 fn copy_check_reports_static_frame_drop_as_note() {
     let report = check_fixture("copy-check-note.html", 120, 60);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
