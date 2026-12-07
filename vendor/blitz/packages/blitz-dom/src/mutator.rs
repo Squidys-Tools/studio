@@ -168,7 +168,15 @@ impl DocumentMutator<'_> {
 
     pub fn create_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
         let mut data = ElementData::new(name, attrs);
-        data.flush_style_attribute(self.doc.guard(), &self.doc.url.url_extra_data());
+        let reporter = crate::css_errors::CssErrorReporter::new(
+            self.doc.css_errors.clone(),
+            Some("style=\"\"".into()),
+        );
+        data.flush_style_attribute(
+            self.doc.guard(),
+            &self.doc.url.url_extra_data(),
+            Some(&reporter),
+        );
 
         // Stylo data is created by the style traversal (`ensure_data`): Stylo treats an
         // element having data as it having been styled.
@@ -404,7 +412,15 @@ impl DocumentMutator<'_> {
         }
 
         if name.ns == ns!() && *attr == local_name!("style") {
-            element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+            let reporter = crate::css_errors::CssErrorReporter::new(
+                self.doc.css_errors.clone(),
+                Some("style=\"\"".into()),
+            );
+            element.flush_style_attribute(
+                &self.doc.guard,
+                &self.doc.url.url_extra_data(),
+                Some(&reporter),
+            );
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
             return;
         }
@@ -548,7 +564,15 @@ impl DocumentMutator<'_> {
         }
 
         if name.ns == ns!() && *attr == local_name!("style") {
-            element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+            let reporter = crate::css_errors::CssErrorReporter::new(
+                self.doc.css_errors.clone(),
+                Some("style=\"\"".into()),
+            );
+            element.flush_style_attribute(
+                &self.doc.guard,
+                &self.doc.url.url_extra_data(),
+                Some(&reporter),
+            );
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
         } else if (tag, attr) == tag_and_attr!("input", "checked") {
             element.set_checkbox_input_checked(false);
@@ -1386,6 +1410,7 @@ impl<'doc> DocumentMutator<'doc> {
                 guard: self.doc.guard.clone(),
                 net_provider: self.doc.net_provider.clone(),
                 abort_signal: self.doc.abort_signal.clone(),
+                css_errors: self.doc.css_errors.clone(),
             },
         );
 

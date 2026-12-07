@@ -251,3 +251,103 @@ fn copy_inline_anchor_filters_glyph_runs() {
         assert!(actual[c].abs_diff(expected[c]) <= 2, "compose at {x},{y}: {actual:?} != {expected:?}");
     }
 }
+
+fn check_fixture(name: &str, w: u32, h: u32) -> studio::copy::CheckReport {
+    studio::copy::check(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/renderer")
+            .join(name),
+        w,
+        h,
+        1.0,
+    )
+}
+
+#[test]
+fn copy_check_reports_dropped_css() {
+    let report = check_fixture("copy-check-css.html", 160, 100);
+    let findings = report
+        .errors
+        .iter()
+        .map(|e| {
+            (
+                e.source.as_str(),
+                e.line,
+                e.column,
+                e.selector.as_deref(),
+                e.property.as_deref(),
+                e.value.as_deref(),
+                e.reason.as_str(),
+                e.count,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        findings,
+        [
+            (
+                "style=\"\"",
+                1,
+                14,
+                None,
+                Some("inline-made-up"),
+                Some("1px"),
+                "unsupported property",
+                2
+            ),
+            (
+                "<style>",
+                4,
+                3,
+                Some(".card"),
+                Some("not-a-real-property"),
+                Some("blur(4px)"),
+                "unsupported property",
+                1
+            ),
+            (
+                "<style>",
+                5,
+                3,
+                Some(".card"),
+                Some("height"),
+                Some("banana"),
+                "invalid value",
+                1
+            ),
+            (
+                "computed",
+                0,
+                0,
+                Some("div.size"),
+                Some("contain"),
+                Some("size"),
+                "size containment is unsupported in Blitz layout",
+                1
+            ),
+        ]
+    );
+    assert!(report.warnings.is_empty());
+    let text = studio::copy::check_text(&report);
+    assert!(text.contains(
+        "error style=\"\":1:14 inline-made-up: 1px dropped: unsupported property ×2
+"
+    ));
+    assert!(text.ends_with("copy check: 5 errors, 0 warnings
+"));
+    let json = studio::copy::check_json(&report);
+    assert!(json.starts_with("{\"errors\":[{"));
+    assert!(json.ends_with("\"summary\":{\"errors\":5,\"warnings\":0}}"));
+}
+
+#[test]
+fn copy_check_reports_anchor_overpaint() {
+    let report = check_fixture("copy-check-overpaint.html", 180, 140);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+    let warning = &report.warnings[0];
+    assert_eq!(warning.anchor, "search");
+    assert_eq!(warning.element, "div#overlay");
+    assert_eq!(warning.overlap_px, 600);
+    assert_eq!(warning.count, 1);
+}

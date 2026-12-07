@@ -24,6 +24,7 @@ use blitz_traits::shell::ShellProvider;
 
 use url::Url;
 
+use crate::css_errors::{CssErrorReporter, CssErrorSink};
 use crate::text::FaceDescriptors;
 pub use crate::text::FontFaceOverrides;
 use crate::{document::DocumentEvent, util::ImageType};
@@ -120,6 +121,7 @@ pub struct StylesheetHandler {
     pub guard: SharedRwLock,
     pub net_provider: Arc<dyn NetProvider>,
     pub abort_signal: Option<AbortSignal>,
+    pub css_errors: CssErrorSink,
 }
 
 impl NetHandler for ResourceHandler<StylesheetHandler> {
@@ -131,6 +133,8 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
 
+        let reporter =
+            CssErrorReporter::new(self.data.css_errors.clone(), Some(resolved_url.clone()));
         let sheet = Stylesheet::from_bytes(
             &bytes,
             self.data.source_url.clone().into(),
@@ -146,8 +150,9 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
                 shell_provider: self.shell_provider.clone(),
                 abort_signal: self.data.abort_signal.clone(),
                 import_depth: 0,
+                css_errors: self.data.css_errors.clone(),
             }),
-            None, // error_reporter
+            Some(&reporter),
             QuirksMode::NoQuirks,
         );
 
@@ -174,6 +179,7 @@ pub(crate) struct StylesheetLoader {
     /// Depth of `@import` nesting for the stylesheet this loader is parsing
     /// (0 for a top-level stylesheet)
     pub(crate) import_depth: usize,
+    pub(crate) css_errors: CssErrorSink,
 }
 impl ServoStylesheetLoader for StylesheetLoader {
     fn request_stylesheet(
@@ -251,6 +257,10 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
 
+        let reporter = CssErrorReporter::new(
+            self.data.loader.css_errors.clone(),
+            Some(resolved_url.clone()),
+        );
         let sheet = ServoArc::new(Stylesheet::from_bytes(
             &bytes,
             UrlExtraData(self.data.url.clone()),
@@ -260,7 +270,7 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
             self.data.media.clone(),
             self.data.lock.clone(),
             Some(&self.data.loader),
-            None, // error_reporter
+            Some(&reporter),
             QuirksMode::NoQuirks,
         ));
 
@@ -651,6 +661,7 @@ mod tests {
             shell_provider: Arc::new(blitz_traits::shell::DummyShellProvider),
             abort_signal: None,
             import_depth: 0,
+            css_errors: CssErrorSink::default(),
         };
         let lock = SharedRwLock::new();
         let base_url = Url::parse("https://example.com/style.css").unwrap();

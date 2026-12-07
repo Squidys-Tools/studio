@@ -66,6 +66,9 @@ pub struct PaintedNode {
     /// The transform applied to the node's local device-pixel geometry.
     pub transform: Affine,
     pub border_box: Rect,
+    /// The node's border box unioned with its scrollable overflow, intersected with the
+    /// ancestor clip in force when the paint walk reached it.
+    pub paint_box: Rect,
     /// The tightest clip ancestors and the node's own overflow clip apply to its subtree.
     pub clip: Rect,
 }

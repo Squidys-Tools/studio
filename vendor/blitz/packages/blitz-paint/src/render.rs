@@ -686,6 +686,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 node: node_id,
                 transform: screen_transform,
                 border_box: screen_transform.transform_rect_bbox(border_box),
+                paint_box: screen_bbox.intersect(clip_rect),
                 clip: child_clip_rect,
             });
         }

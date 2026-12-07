@@ -17,5 +17,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 peniko = "0.6.0"
 png = "0.18"
 rayon = "1"
+style = { version = "0.25.0", package = "stylo" }
+style_traits = { version = "0.25.0", package = "stylo_traits" }
 tokio = { version = "1.42", features = ["rt-multi-thread"] }
 url = "2"
