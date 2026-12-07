@@ -1,22 +1,31 @@
 ## Editing
 
-Every edit is checked first. It is refused, and nothing is written, if it would add a problem; otherwise it prints what changed on screen.
+Verbs edit the film in place. Each write is checked first and refused, with nothing written, if it would add a problem. Otherwise it prints what changed on screen. `--dry` previews without writing; `--force` writes despite new problems.
 
 ```
-film set <film> <where> key=value...
-film unset <film> <where> key...
-film add <film> shot <id> start=.. (pose=P | from=A to=B k=EXPR) [name=..] [field=value...]
-film add <film> pose <name> [extends=P] [field=value...]
-film add <film> param <name> value=.. min=.. max=.. [label=..] [step=..] [unit=..]
-film add <film> cue at=.. track=.. [gain=..] [note=..]
-film add <film> title <shot> text=.. opacity=.. style=..
-film add <film> action at=.. do=.. [id=..] [key=value...]
-film rm <film> <where>
+film set <film> <where> key=value...       set keys at a place
+film unset <film> <where> key...           remove keys
+film add <film> <kind> [name] key=value... add a shot ID, pose NAME, param NAME, cue, title SHOT or action
+film rm <film> <where>                     remove a place
+film shift <film> <t> <seconds>            move everything at or after t later (negative: earlier)
+film batch <film> '<lines>' | @file | -    verb commands without `film <film>`, one per line; all or none
 ```
 
-`where` is one of `film base mod def pose:NAME shot:ID shot:ID:def param:NAME cue:N action:N|ID title:SHOT:N`. On a shot, `start name pose from to k` are the shot's own; any frame state field is set for that shot. A value is a number, `[x, y]` or an expression; quote it for the shell. `--dry` previews without writing; `--force` writes despite new problems.
+Places: `film`, `base`, `mod`, `def`, `pose:NAME`, `shot:ID`, `shot:ID:def`, `param:NAME`, `cue:N`, `action:N` or `action:ID`, `title:SHOT:N`, and `cues:FILTER` for every cue that matches, such as `cues:track=ticks,gain=0.9` or `cues:track=ticks,at=15..18` (resolved times).
+
+Values are a number, `[x, y]` or an expression. Quote any value with spaces.
+
+- On a shot, a frame state field goes into its `set`. `from=`, `to=` and `k=` edit its move, and `pose=` makes it hold a pose.
+- `add cue track=ticks from=18.1 to=22.3 every=0.7 gain=0.55` adds a series, inclusive.
+- `shift` moves shot starts, cue and action times, the duration, and literal times in `ramp(t, …)`, `progress(t, …)`, `min(t, …)` and `max(t, …)`. It then lists anything that did not follow.
 
 ```
-film set f.json shot:found camera.distance="hero.camera.distance - 20" start=20
-film add f.json cue at=20 track=ticks gain=0.5
+film set f.json shot:found camera.distance="hero.camera.distance - 20"
+film add f.json shot linger start=23 pose=hero dof.blur=0.02
+film add f.json title black text="Available now" opacity="ramp(t, 31, 32)" style=url
+film set f.json action:6 id=enter
+film batch f.json 'set pose:hero light.peak=1.2
+rm cues:track=ticks,at=23..24'
 ```
+
+In PowerShell, pass several lines to `batch` as a here-string piped to `-`, or as `@file`.

@@ -545,6 +545,38 @@ fn compile_action(a: &RawAction, at: &str) -> Result<Action, Problem> {
     let need_num = |v: Option<f64>, field: &str| {
         v.ok_or_else(|| problem(at, format!("`{}` needs `{field}`", a.kind)))
     };
+    // A key another kind of action takes would be silently ignored here.
+    let takes: &[&str] = match a.kind.as_str() {
+        "pointer" => &["to", "duration"],
+        "click" => &["target"],
+        "type" => &["target", "text", "cps"],
+        "key" => &["key"],
+        "capture" => &["url", "title"],
+        "scroll" => &["target", "by", "duration"],
+        "navigate" => &["hash"],
+        _ => &[],
+    };
+    let present = [
+        ("to", a.to.is_some()),
+        ("duration", a.duration.is_some()),
+        ("target", a.target.is_some()),
+        ("text", a.text.is_some()),
+        ("cps", a.cps.is_some()),
+        ("key", a.key.is_some()),
+        ("url", a.url.is_some()),
+        ("title", a.title.is_some()),
+        ("by", a.by.is_some()),
+        ("hash", a.hash.is_some()),
+    ];
+    if let Some((stray, _)) = present
+        .iter()
+        .find(|(k, here)| *here && !takes.is_empty() && !takes.contains(k))
+    {
+        return Err(problem(
+            format!("{at}.{stray}"),
+            format!("a `{}` action has no `{stray}` (it takes {})", a.kind, takes.join(", ")),
+        ));
+    }
     let kind = match a.kind.as_str() {
         "pointer" => ActionKind::Pointer {
             to: compile_value(
