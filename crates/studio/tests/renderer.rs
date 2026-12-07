@@ -760,7 +760,18 @@ fn copy_check_reports_dropped_css() {
                 Some("div.size"),
                 Some("contain"),
                 Some("size"),
-                "size containment is unsupported in Blitz layout",
+                "size containment is unsupported outside block and flex layout",
+                1
+            ),
+            // Block and flex layout honour size containment; grid does not.
+            (
+                "computed",
+                0,
+                0,
+                Some("div.grid-query"),
+                Some("container-type"),
+                Some("inline-size"),
+                "size containment is unsupported outside block and flex layout",
                 1
             ),
         ]
@@ -772,7 +783,7 @@ fn copy_check_reports_dropped_css() {
 "
     ));
     assert!(text.ends_with(
-        "copy check: 6 errors, 0 warnings, 0 notes
+        "copy check: 7 errors, 0 warnings, 0 notes
 "
     ));
     // A rule prelude is reported whole, not split at its pseudo-element's colons.
@@ -785,7 +796,7 @@ fn copy_check_reports_dropped_css() {
     );
     let json = studio::copy::check_json(&report);
     assert!(json.starts_with("{\"errors\":[{"));
-    assert!(json.ends_with("\"summary\":{\"errors\":6,\"warnings\":0,\"notes\":0}}"));
+    assert!(json.ends_with("\"summary\":{\"errors\":7,\"warnings\":0,\"notes\":0}}"));
 }
 
 #[test]

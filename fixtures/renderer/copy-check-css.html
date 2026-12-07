@@ -7,10 +7,16 @@
   width: 30px;
 }
 .size {
-  contain: size;
+  contain: size; display: grid;
 }
 .card::-webkit-made-up { color: red; }
+.flow-size { contain: size; }
+.flex-query { display: flex; container-type: inline-size; }
+.grid-query { display: grid; container-type: inline-size; }
 </style>
 <div class="card" style="color: blue; inline-made-up: 1px; height: 10px">x</div>
 <div class="card" style="color: blue; inline-made-up: 1px; height: 10px">again</div>
 <div class="size">size</div>
+<div class="flow-size">flow</div>
+<div class="flex-query">flex</div>
+<div class="grid-query">grid</div>

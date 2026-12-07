@@ -32,5 +32,5 @@ Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fix
 ## Known gaps
 
 - **Writing mode.** `writing-mode` is still dropped. Blitz upstream has an incomplete writing-mode layout feature, but enabling it changes the whole layout coordinate pipeline and needs its own regression pass before it can be used for copies.
-- **Size containment in grid layout.** Inline-size and size containment are implemented for block and flex containers. Grid needs a separate empty-items sizing pass because its tracks both size the container and position its contents; explicit `contain:size`/`contain:strict` therefore remains diagnosed by `copy check` even though common block and flex container-type cases lay out correctly.
+- **Size containment in grid layout.** Inline-size and size containment are implemented for block and flex containers. Grid needs a separate empty-items sizing pass because its tracks both size the container and position its contents; `copy check` reports size containment (explicit, or implied by `container-type`) on any box laid out by grid or another non-block, non-flex layout.
 - **Text rasterization.** Light-on-dark coverage now uses Skia's mask correction. The remaining text mismatch is the finer detail of glyph positioning, hinting and antialiasing; it is still about 7% of text pixels on the card-grid states.

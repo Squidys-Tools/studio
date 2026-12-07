@@ -14,6 +14,7 @@ use std::time::Instant;
 use style::computed_values::overflow_x::T as Overflow;
 use style::values::computed::Contain;
 use style::values::generics::color::GenericColor;
+use style::values::specified::box_::DisplayInside;
 use style_traits::ToCss as _;
 
 use crate::raster::{Raster, load_document, write_png};
@@ -872,14 +873,30 @@ fn unsupported_computed_errors(document: &blitz_html::HtmlDocument) -> Vec<CssCh
         {
             out.push(error);
         }
+        // Taffy applies size containment, explicit or implied by `container-type`, only in
+        // block and flex layout.
         let size_containment = Contain::SIZE | Contain::INLINE_SIZE | Contain::BLOCK_SIZE;
-        if box_style.contain.intersects(size_containment)
+        let contained_by = if box_style.contain.intersects(size_containment) {
+            Some(("contain", box_style.contain.to_css_string()))
+        } else if box_style.container_type.is_size_container_type() {
+            Some(("container-type", box_style.container_type.to_css_string()))
+        } else {
+            None
+        };
+        let display = box_style.display;
+        let laid_out_with_containment = display.is_none()
+            || matches!(
+                display.inside(),
+                DisplayInside::Flow | DisplayInside::FlowRoot | DisplayInside::Flex
+            );
+        if let Some((property, value)) = contained_by
+            && !laid_out_with_containment
             && let Some(error) = unsupported_error(
                 document,
                 node_id,
-                "contain",
-                box_style.contain.to_css_string(),
-                "size containment is unsupported in Blitz layout",
+                property,
+                value,
+                "size containment is unsupported outside block and flex layout",
             )
         {
             out.push(error);
