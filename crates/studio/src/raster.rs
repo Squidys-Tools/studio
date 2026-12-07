@@ -28,6 +28,7 @@ impl Raster {
 
 pub(crate) struct LoadedDocument {
     pub document: HtmlDocument,
+    pub html: String,
     pub layout_ms: u128,
 }
 
@@ -71,6 +72,7 @@ pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -
     let layout_ms = start.elapsed().as_millis();
     LoadedDocument {
         document,
+        html,
         layout_ms,
     }
 }
@@ -82,6 +84,7 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
     let LoadedDocument {
         mut document,
         layout_ms,
+        ..
     } = load_document(input, width, height, scale);
     let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
         |scene| {
