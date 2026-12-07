@@ -155,8 +155,6 @@ impl BaseDocument {
             self.resolve_layout();
             self.clamp_viewport_scroll();
             self.clamp_scroll_animation();
-            self.queue_scrollend_events();
-            self.check_resize_observers();
             timer.record_time("layout");
             self.nodes.bump_geometry_generation();
 
@@ -178,6 +176,9 @@ impl BaseDocument {
             self.nodes[root_node_id].set_restyle_hint(RestyleHint::restyle_subtree());
             timer.record_time("container_query_restyle");
         }
+        // Observers and scroll events see only the settled layout.
+        self.queue_scrollend_events();
+        self.check_resize_observers();
 
         // Resolve transforms
         let resolve_all = self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS);

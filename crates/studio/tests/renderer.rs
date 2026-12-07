@@ -546,14 +546,29 @@ fn check_fixture(name: &str, w: u32, h: u32) -> studio::copy::CheckReport {
     )
 }
 
-
 #[test]
 fn has_selector_matches_descendants_children_and_siblings() {
     let r = fixture("has-selector.html", 80, 100);
-    assert!(near(r.pixel(10, 10), [0x30, 0x30, 0xe0]), "child: {:?}", r.pixel(10, 10));
-    assert!(near(r.pixel(10, 35), [0x30, 0xa0, 0x30]), "descendant: {:?}", r.pixel(10, 35));
-    assert!(near(r.pixel(10, 60), [0xe0, 0x90, 0x00]), "sibling: {:?}", r.pixel(10, 60));
-    assert!(near(r.pixel(10, 85), [0xe0, 0x30, 0x30]), "no match: {:?}", r.pixel(10, 85));
+    assert!(
+        near(r.pixel(10, 10), [0x30, 0x30, 0xe0]),
+        "child: {:?}",
+        r.pixel(10, 10)
+    );
+    assert!(
+        near(r.pixel(10, 35), [0x30, 0xa0, 0x30]),
+        "descendant: {:?}",
+        r.pixel(10, 35)
+    );
+    assert!(
+        near(r.pixel(10, 60), [0xe0, 0x90, 0x00]),
+        "sibling: {:?}",
+        r.pixel(10, 60)
+    );
+    assert!(
+        near(r.pixel(10, 85), [0xe0, 0x30, 0x30]),
+        "no match: {:?}",
+        r.pixel(10, 85)
+    );
 }
 
 #[test]
@@ -562,15 +577,39 @@ fn container_queries_and_units_use_laid_out_content_box() {
     let green = [0x30, 0xa0, 0x30];
     // The inline-size container's content box is 180px wide (200px border box less
     // 10px padding each side), so 50cqw is 90px and the min-width query matches.
-    assert!(near(r.pixel(95, 20), green), "unit width/query match: {:?}", r.pixel(95, 20));
-    assert!(near(r.pixel(105, 20), [0xe0, 0x30, 0x30]), "50cqw ends at 90px: {:?}", r.pixel(105, 20));
-    assert!(near(r.pixel(20, 25), green), "query height overrides 20px: {:?}", r.pixel(20, 25));
+    assert!(
+        near(r.pixel(95, 20), green),
+        "unit width/query match: {:?}",
+        r.pixel(95, 20)
+    );
+    assert!(
+        near(r.pixel(105, 20), [0xe0, 0x30, 0x30]),
+        "50cqw ends at 90px: {:?}",
+        r.pixel(105, 20)
+    );
+    assert!(
+        near(r.pixel(20, 25), green),
+        "query height overrides 20px: {:?}",
+        r.pixel(20, 25)
+    );
     // container-type:size exposes the block axis too.
-    assert!(near(r.pixel(20, 125), green), "size container height query: {:?}", r.pixel(20, 125));
+    assert!(
+        near(r.pixel(20, 125), green),
+        "size container height query: {:?}",
+        r.pixel(20, 125)
+    );
     // Without an eligible ancestor, container units use the small viewport size: 20cqw
     // in a 240px viewport is 48px.
-    assert!(near(r.pixel(47, 185), [0x30, 0x30, 0xe0]), "cqw viewport fallback inside: {:?}", r.pixel(47, 185));
-    assert!(near(r.pixel(49, 185), [0xff, 0xff, 0xff]), "cqw viewport fallback end: {:?}", r.pixel(49, 185));
+    assert!(
+        near(r.pixel(47, 185), [0x30, 0x30, 0xe0]),
+        "cqw viewport fallback inside: {:?}",
+        r.pixel(47, 185)
+    );
+    assert!(
+        near(r.pixel(49, 185), [0xff, 0xff, 0xff]),
+        "cqw viewport fallback end: {:?}",
+        r.pixel(49, 185)
+    );
 }
 
 #[test]
@@ -584,9 +623,12 @@ fn container_type_size_excludes_contents_from_auto_size() {
     let r = fixture("container-size-containment.html", 120, 90);
     // The child is laid out and overflows, but the container's automatic content
     // height is zero, so the following block starts after only the 20px of padding.
-    assert!(near(r.pixel(50, 25), [0x30, 0xa0, 0x30]), "after block at y=20: {:?}", r.pixel(50, 25));
+    assert!(
+        near(r.pixel(50, 25), [0x30, 0xa0, 0x30]),
+        "after block at y=20: {:?}",
+        r.pixel(50, 25)
+    );
 }
-
 
 #[test]
 fn container_type_size_excludes_flex_contents_from_auto_size() {
@@ -596,15 +638,27 @@ fn container_type_size_excludes_flex_contents_from_auto_size() {
     // container-type:size excludes the 80x50 child in both row-main/cross and
     // column-main/cross axes, leaving only the 10px padding on each side.
     for (x, y) in [(95, 5), (5, 65), (215, 5), (125, 65)] {
-        assert!(near(r.pixel(x, y), white), "size containment at ({x}, {y}): {:?}", r.pixel(x, y));
+        assert!(
+            near(r.pixel(x, y), white),
+            "size containment at ({x}, {y}): {:?}",
+            r.pixel(x, y)
+        );
     }
     // Inline-size containment affects only the horizontal axis: the automatic
     // height still includes the child in both flex directions.
     for (x, y) in [(95, 105), (215, 105)] {
-        assert!(near(r.pixel(x, y), white), "inline containment at ({x}, {y}): {:?}", r.pixel(x, y));
+        assert!(
+            near(r.pixel(x, y), white),
+            "inline containment at ({x}, {y}): {:?}",
+            r.pixel(x, y)
+        );
     }
     for (x, y) in [(5, 165), (125, 165)] {
-        assert!(near(r.pixel(x, y), red), "block size still automatic at ({x}, {y}): {:?}", r.pixel(x, y));
+        assert!(
+            near(r.pixel(x, y), red),
+            "block size still automatic at ({x}, {y}): {:?}",
+            r.pixel(x, y)
+        );
     }
 }
 
@@ -619,9 +673,19 @@ fn text_wrap_balance_rebreaks_to_even_lines() {
     let r = fixture("text-wrap-balance.html", 180, 70);
     // At 13ch the greedy first line is "aaaaaaaa bbbb". Balancing keeps two lines
     // but narrows the break width, making the first line just "aaaaaaaa".
-    assert!(count(&r, 100, 2, 150, 18, dark) > 0, "greedy control has bbbb on line one");
-    assert_eq!(count(&r, 100, 52, 150, 68, dark), 0, "balanced first line ends after aaaaaaaa");
-    assert!(count(&r, 4, 52, 90, 68, dark) > 0, "balanced first line still has aaaaaaaa");
+    assert!(
+        count(&r, 100, 2, 150, 18, dark) > 0,
+        "greedy control has bbbb on line one"
+    );
+    assert_eq!(
+        count(&r, 100, 52, 150, 68, dark),
+        0,
+        "balanced first line ends after aaaaaaaa"
+    );
+    assert!(
+        count(&r, 4, 52, 90, 68, dark) > 0,
+        "balanced first line still has aaaaaaaa"
+    );
 }
 
 #[test]

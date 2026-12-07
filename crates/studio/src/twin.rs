@@ -44,18 +44,20 @@ fn yiq_delta(a: &Rgba<u8>, b: &Rgba<u8>) -> f64 {
 fn luma_downsampled(img: &RgbaImage, s: u32) -> (Vec<f64>, u32, u32) {
     let (w, h) = (img.width() / s, img.height() / s);
     let mut out = vec![0.0; (w * h) as usize];
-    out.par_chunks_mut(w as usize).enumerate().for_each(|(y, row)| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let mut sum = 0.0;
-            for dy in 0..s {
-                for dx in 0..s {
-                    let (r, g, b) = rgb(img.get_pixel(x as u32 * s + dx, y as u32 * s + dy));
-                    sum += 0.299 * r + 0.587 * g + 0.114 * b;
+    out.par_chunks_mut(w as usize)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let mut sum = 0.0;
+                for dy in 0..s {
+                    for dx in 0..s {
+                        let (r, g, b) = rgb(img.get_pixel(x as u32 * s + dx, y as u32 * s + dy));
+                        sum += 0.299 * r + 0.587 * g + 0.114 * b;
+                    }
                 }
+                *v = sum / (s * s) as f64;
             }
-            *v = sum / (s * s) as f64;
-        }
-    });
+        });
     (out, w, h)
 }
 
@@ -114,8 +116,12 @@ fn label_map(path: &str, w: u32, h: u32) -> Vec<u8> {
         let item = item.trim_end_matches([']', ',', ' ']);
         let mut parts = item.split(',');
         let kind = parts.next().unwrap_or("").trim().trim_matches('"');
-        let nums: Vec<u32> = parts.filter_map(|p| p.trim().trim_end_matches(']').parse().ok()).collect();
-        if let (Some(k), [x0, y0, x1, y1]) = (KINDS.iter().position(|n| *n == kind), nums.as_slice()) {
+        let nums: Vec<u32> = parts
+            .filter_map(|p| p.trim().trim_end_matches(']').parse().ok())
+            .collect();
+        if let (Some(k), [x0, y0, x1, y1]) =
+            (KINDS.iter().position(|n| *n == kind), nums.as_slice())
+        {
             rects.push((k as u8, *x0, *y0, (*x1).min(w), (*y1).min(h)));
         }
     }
@@ -150,7 +156,11 @@ fn diff(reference: &str, candidate: &str, heatmap: &str, s: u32, regions: Option
             let (a, b, labels) = (&a, &b, &labels);
             (0..w).map(move |x| {
                 let d = yiq_delta(a.get_pixel(x, y), b.get_pixel(x, y));
-                if d <= limit || labels.as_ref().is_none_or(|l| l[(y * w + x) as usize] != IMAGE) {
+                if d <= limit
+                    || labels
+                        .as_ref()
+                        .is_none_or(|l| l[(y * w + x) as usize] != IMAGE)
+                {
                     return d;
                 }
                 let mut best = d;
@@ -158,7 +168,10 @@ fn diff(reference: &str, candidate: &str, heatmap: &str, s: u32, regions: Option
                     for dx in -IMAGE_SHIFT_PX..=IMAGE_SHIFT_PX {
                         let (nx, ny) = (x as i64 + dx, y as i64 + dy);
                         if nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64 {
-                            best = best.min(yiq_delta(a.get_pixel(x, y), b.get_pixel(nx as u32, ny as u32)));
+                            best = best.min(yiq_delta(
+                                a.get_pixel(x, y),
+                                b.get_pixel(nx as u32, ny as u32),
+                            ));
                         }
                     }
                 }
@@ -288,7 +301,14 @@ fn sheet(out: &str, cols: u32, cell_w: u32, font_path: &str, cells: &[(String, S
     for (i, (label, thumb)) in thumbs.iter().enumerate() {
         let (c, r) = (i as u32 % cols, i as u32 / cols);
         let (x, y) = (gap + c * (cell_w + gap), gap + r * (cell_h + gap));
-        draw_text(&mut canvas, &font, label, x as f32 + 4.0, y as f32 + 6.0, 22.0);
+        draw_text(
+            &mut canvas,
+            &font,
+            label,
+            x as f32 + 4.0,
+            y as f32 + 6.0,
+            22.0,
+        );
         imageops::overlay(&mut canvas, thumb, x as i64, (y + label_h) as i64);
     }
     canvas.save(out).expect("save sheet");
@@ -297,16 +317,36 @@ fn sheet(out: &str, cols: u32, cell_w: u32, font_path: &str, cells: &[(String, S
 pub fn run(args: &[String]) {
     match args.first().map(String::as_str) {
         Some("diff") if args.len() >= 4 => {
-            let regions = args.iter().position(|a| a == "--regions").and_then(|i| args.get(i + 1));
+            let regions = args
+                .iter()
+                .position(|a| a == "--regions")
+                .and_then(|i| args.get(i + 1));
             let scale = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(4);
-            diff(&args[1], &args[2], &args[3], scale, regions.map(String::as_str))
+            diff(
+                &args[1],
+                &args[2],
+                &args[3],
+                scale,
+                regions.map(String::as_str),
+            )
         }
         Some("sheet") if args.len() >= 5 => {
             let cells: Vec<(String, String)> = args[5..]
                 .chunks(2)
-                .map(|c| (c[0].clone(), c.get(1).cloned().unwrap_or_else(|| "-".into())))
+                .map(|c| {
+                    (
+                        c[0].clone(),
+                        c.get(1).cloned().unwrap_or_else(|| "-".into()),
+                    )
+                })
                 .collect();
-            sheet(&args[1], args[2].parse().unwrap(), args[3].parse().unwrap(), &args[4], &cells)
+            sheet(
+                &args[1],
+                args[2].parse().unwrap(),
+                args[3].parse().unwrap(),
+                &args[4],
+                &cells,
+            )
         }
         _ => {
             eprintln!(
