@@ -2691,6 +2691,8 @@ dependencies = [
  "peniko",
  "png",
  "rayon",
+ "stylo",
+ "stylo_traits",
  "tokio",
  "url",
 ]

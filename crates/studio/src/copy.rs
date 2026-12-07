@@ -2,21 +2,25 @@
 
 use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{LocalName, NodeId, local_name};
+use blitz_dom::{CssErrorKind, CssParseError, LocalName, NodeId, local_name};
 use blitz_paint::{PaintFilter, PaintedNode, paint_scene_filtered};
 use peniko::Fill;
 use peniko::kurbo::Rect;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, create_dir_all};
 use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
+use style::values::computed::Contain;
+use style::values::generics::color::GenericColor;
+use style_traits::ToCss as _;
 
 use crate::raster::{Raster, load_document, write_png};
 
 pub struct AnchorLayer {
     pub name: String,
     pub id: u16,
+    pub(crate) node: NodeId,
     pub raster: Raster,
     pub border_box: [f64; 4],
     pub clip: [f64; 4],
@@ -35,6 +39,61 @@ pub struct CopyRender {
     pub width: u32,
     pub height: u32,
     pub layout_ms: u128,
+}
+
+/// One dropped-CSS error reported by `studio copy check`. `count` is the number of
+/// identical occurrences collapsed into this entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CssCheckError {
+    pub source: String,
+    pub line: u32,
+    pub column: u32,
+    pub selector: Option<String>,
+    pub property: Option<String>,
+    pub value: Option<String>,
+    pub declaration: String,
+    pub reason: String,
+    pub count: u32,
+}
+
+/// One anchor-overpaint warning. `overlap_px` is the mismatching anchor area attributed
+/// to the later non-anchored element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverpaintWarning {
+    pub anchor: String,
+    pub element: String,
+    pub overlap_px: u32,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CheckReport {
+    pub errors: Vec<CssCheckError>,
+    pub warnings: Vec<OverpaintWarning>,
+}
+
+impl CheckReport {
+    pub fn error_count(&self) -> u32 {
+        self.errors.iter().map(|e| e.count).sum()
+    }
+
+    pub fn warning_count(&self) -> u32 {
+        self.warnings.iter().map(|w| w.count).sum()
+    }
+}
+
+struct CheckPaintData {
+    painted: Vec<PaintedNode>,
+    anchored: HashSet<NodeId>,
+    painting: HashSet<NodeId>,
+    labels: HashMap<NodeId, String>,
+}
+
+struct RenderedCopy {
+    copy: CopyRender,
+    check_paint: CheckPaintData,
+    css_errors: Vec<CssParseError>,
+    ignored_errors: Vec<CssCheckError>,
 }
 
 fn valid_anchor_name(name: &str) -> bool {
@@ -301,8 +360,205 @@ fn collect_regions(
     regions
 }
 
+fn element_label(element: &blitz_dom::ElementData) -> String {
+    let mut label = element.name.local.to_string();
+    if let Some(id) = element.attr(local_name!("id")) {
+        label.push('#');
+        label.push_str(id);
+    }
+    if let Some(class) = element.attr(local_name!("class")) {
+        for class in class.split_ascii_whitespace().take(2) {
+            label.push('.');
+            label.push_str(class);
+        }
+    }
+    label
+}
+
+fn node_is_within_tree(
+    document: &blitz_html::HtmlDocument,
+    mut node: NodeId,
+    ancestor: NodeId,
+) -> bool {
+    loop {
+        if node == ancestor {
+            return true;
+        }
+        let Some(parent) = document.tree()[node].parent else {
+            return false;
+        };
+        node = parent;
+    }
+}
+
+/// Whether an element plausibly paints pixels of its own (not merely children). This is a
+/// paint-time filter for attribution, not a second ordering/clip walk: the paint walk's
+/// recorded order and transformed geometry decide the overlap.
+fn element_may_paint(node: &blitz_dom::Node) -> bool {
+    let Some(element) = node.element_data() else {
+        return false;
+    };
+    let tag = &element.name.local;
+    if [
+        local_name!("img"),
+        local_name!("canvas"),
+        local_name!("svg"),
+        local_name!("input"),
+        local_name!("textarea"),
+        local_name!("select"),
+        local_name!("video"),
+        local_name!("iframe"),
+    ]
+    .contains(tag)
+    {
+        return true;
+    }
+    if node.flags.is_inline_root()
+        && element
+            .inline_layout_data
+            .as_deref()
+            .is_some_and(|text| !text.text.trim().is_empty())
+    {
+        return true;
+    }
+    let Some(styles) = node.primary_styles() else {
+        return false;
+    };
+    let background = styles.get_background();
+    if background.background_color != GenericColor::TRANSPARENT_BLACK {
+        return true;
+    }
+    if background
+        .background_image
+        .0
+        .iter()
+        .any(|image| !matches!(image, style::values::computed::Image::None))
+    {
+        return true;
+    }
+    if !styles.get_effects().box_shadow.0.is_empty() {
+        return true;
+    }
+    let border = styles.get_border();
+    let widths = node.final_layout().border;
+    if (widths.top > 0.0 && !border.border_top_style.none_or_hidden())
+        || (widths.right > 0.0 && !border.border_right_style.none_or_hidden())
+        || (widths.bottom > 0.0 && !border.border_bottom_style.none_or_hidden())
+        || (widths.left > 0.0 && !border.border_left_style.none_or_hidden())
+    {
+        return true;
+    }
+    let outline = styles.get_outline();
+    !outline.outline_style.none_or_hidden() && outline.outline_width.0.to_f32_px() > 0.0
+}
+
+fn unsupported_error(
+    document: &blitz_html::HtmlDocument,
+    node_id: NodeId,
+    property: &str,
+    value: String,
+    reason: &str,
+) -> Option<CssCheckError> {
+    let node = &document.tree()[node_id];
+    let element = node.element_data()?;
+    Some(CssCheckError {
+        source: "computed".into(),
+        line: 0,
+        column: 0,
+        selector: Some(element_label(element)),
+        property: Some(property.into()),
+        value: Some(value.clone()),
+        declaration: format!("{property}: {value}"),
+        reason: reason.into(),
+        count: 1,
+    })
+}
+
+/// Parsed properties that the renderer is known to ignore. Keep this list small and
+/// shrink it as Blitz implements the feature; it is not a heuristic support matrix.
+fn unsupported_computed_errors(document: &blitz_html::HtmlDocument) -> Vec<CssCheckError> {
+    let mut out = Vec::new();
+    for (node_id, node) in document.tree().iter() {
+        if node.element_data().is_none() {
+            continue;
+        }
+        let Some(styles) = node.primary_styles() else {
+            continue;
+        };
+        let box_style = styles.get_box();
+        if box_style.offset_path != style::values::computed::OffsetPath::none()
+            && let Some(error) = unsupported_error(
+                document,
+                node_id,
+                "offset-path",
+                box_style.offset_path.to_css_string(),
+                "unsupported property in Blitz",
+            )
+        {
+            out.push(error);
+        }
+        let size_containment = Contain::SIZE | Contain::INLINE_SIZE | Contain::BLOCK_SIZE;
+        if box_style.contain.intersects(size_containment)
+            && let Some(error) = unsupported_error(
+                document,
+                node_id,
+                "contain",
+                box_style.contain.to_css_string(),
+                "size containment is unsupported in Blitz layout",
+            )
+        {
+            out.push(error);
+        }
+    }
+    out
+}
+
+fn dedupe_css_errors(errors: Vec<CssCheckError>) -> Vec<CssCheckError> {
+    let mut out: Vec<CssCheckError> = Vec::new();
+    let mut positions = HashMap::<_, usize>::new();
+    for error in errors {
+        // Location is diagnostic, not identity: frozen app captures often repeat the same
+        // generated stylesheet in several `<style>` elements, where the same declaration
+        // appears at different stylesheet-relative offsets but is one finding for a human.
+        let key = (
+            error.source.clone(),
+            error.selector.clone(),
+            error.property.clone(),
+            error.value.clone(),
+            error.declaration.clone(),
+            error.reason.clone(),
+        );
+        if let Some(index) = positions.get(&key).copied() {
+            out[index].count += 1;
+        } else {
+            positions.insert(key, out.len());
+            out.push(error);
+        }
+    }
+    out
+}
+
+fn dedupe_warnings(warnings: Vec<OverpaintWarning>) -> Vec<OverpaintWarning> {
+    let mut out: Vec<OverpaintWarning> = Vec::new();
+    let mut positions = HashMap::<_, usize>::new();
+    for warning in warnings {
+        let key = (
+            warning.anchor.clone(),
+            warning.element.clone(),
+            warning.overlap_px,
+        );
+        if let Some(index) = positions.get(&key).copied() {
+            out[index].count += 1;
+        } else {
+            positions.insert(key, out.len());
+            out.push(warning);
+        }
+    }
+    out
+}
+
 /// Render all layers of one copy. `width`/`height` are CSS px; outputs are device px.
-pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
+fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCopy {
     let pw = (width as f32 * scale) as u32;
     let ph = (height as f32 * scale) as u32;
     let loaded = load_document(input, width, height, scale);
@@ -313,6 +569,11 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
     for node in &anchor_nodes {
         if !probe_nodes.contains(node) {
             probe_nodes.push(*node);
+        }
+    }
+    for (node_id, node) in document.tree().iter() {
+        if node.element_data().is_some() && !probe_nodes.contains(&node_id) {
+            probe_nodes.push(node_id);
         }
     }
 
@@ -391,6 +652,7 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
         anchors.push(AnchorLayer {
             name,
             id: anchor_id,
+            node: *node_id,
             raster,
             border_box,
             clip,
@@ -426,7 +688,7 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
         .collect();
     let regions = collect_regions(&document, &painted, scale, pw, ph);
 
-    CopyRender {
+    let copy = CopyRender {
         color,
         base,
         anchors,
@@ -436,6 +698,347 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
         width: pw,
         height: ph,
         layout_ms: loaded.layout_ms,
+    };
+
+    let mut anchored = HashSet::new();
+    let mut painting = HashSet::new();
+    let mut labels = HashMap::new();
+    for (node_id, node) in document.tree().iter() {
+        let Some(element) = node.element_data() else {
+            continue;
+        };
+        labels.insert(node_id, element_label(element));
+        if anchor_nodes
+            .iter()
+            .any(|anchor| node_is_within_tree(&document, node_id, *anchor))
+        {
+            anchored.insert(node_id);
+        }
+        if element_may_paint(node) {
+            painting.insert(node_id);
+        }
+    }
+    let css_errors = document.css_parse_errors();
+    let ignored_errors = unsupported_computed_errors(&document);
+
+    RenderedCopy {
+        copy,
+        check_paint: CheckPaintData {
+            painted,
+            anchored,
+            painting,
+            labels,
+        },
+        css_errors,
+        ignored_errors,
+    }
+}
+
+pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
+    render_inner(input, width, height, scale).copy
+}
+
+fn css_check_error(error: &CssParseError) -> CssCheckError {
+    let reason = match error.kind {
+        CssErrorKind::UnsupportedProperty => "unsupported property",
+        CssErrorKind::InvalidValue => "invalid value",
+        CssErrorKind::UnsupportedSelector => "unsupported selector",
+        CssErrorKind::UnsupportedRule => "unsupported rule",
+        CssErrorKind::InvalidRule => "invalid rule",
+        CssErrorKind::UnsupportedDescriptor => "unsupported descriptor",
+    };
+    CssCheckError {
+        source: error.source.clone(),
+        line: error.line,
+        column: error.column,
+        selector: error.selector.clone(),
+        property: error.property.clone(),
+        value: error.value.clone(),
+        declaration: error.declaration.clone(),
+        reason: reason.into(),
+        count: 1,
+    }
+}
+
+fn compose_over(mut dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
+    let sa = src[3] as u16;
+    for c in 0..3 {
+        dst[c] = (src[c] as u16 + (dst[c] as u16 * (255 - sa) + 127) / 255).min(255) as u8;
+    }
+    dst[3] = (sa + (dst[3] as u16 * (255 - sa) + 127) / 255).min(255) as u8;
+    dst
+}
+
+fn composed_pixels(copy: &CopyRender) -> Vec<[u8; 4]> {
+    let mut out: Vec<[u8; 4]> = copy.base.rgba.as_chunks::<4>().0.to_vec();
+    for layer in &copy.anchors {
+        for (dst, src) in out.iter_mut().zip(layer.raster.rgba.as_chunks::<4>().0) {
+            if src[3] != 0 {
+                *dst = compose_over(*dst, *src);
+            }
+        }
+    }
+    out
+}
+
+fn visibly_different(a: [u8; 4], b: [u8; 4]) -> bool {
+    // Layer compositing is byte arithmetic and differs from the direct raster by a few
+    // units at antialiased edges even when the partition is correct. Eight is well above
+    // that noise and far below a real cover by ordinary UI paint.
+    a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 8)
+}
+
+fn rect_contains_pixel(rect: Rect, x: u32, y: u32) -> bool {
+    let x = x as f64 + 0.5;
+    let y = y as f64 + 0.5;
+    x >= rect.x0 && x < rect.x1 && y >= rect.y0 && y < rect.y1
+}
+
+fn overpaint_warnings(copy: &CopyRender, data: &CheckPaintData) -> Vec<OverpaintWarning> {
+    let composed = composed_pixels(copy);
+    let width = copy.width;
+    let mut warnings = Vec::new();
+    for anchor in &copy.anchors {
+        let Some(anchor_pos) = data
+            .painted
+            .iter()
+            .position(|painted| painted.node == anchor.node)
+        else {
+            continue;
+        };
+        let mismatching: Vec<usize> = anchor
+            .raster
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, anchor_pixel)| {
+                if anchor_pixel[3] != 0
+                    && visibly_different(composed[index], copy.color.rgba.as_chunks::<4>().0[index])
+                {
+                    Some(index)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if mismatching.is_empty() {
+            continue;
+        }
+
+        // Attribute each mismatching anchor pixel to the first later-painted element that
+        // covers it, walking backwards through the paint walk's order. Then report the
+        // element responsible for the largest part of the covered area. This keeps a small
+        // absolutely-positioned child from hiding the fact that its parent's background
+        // covers the rest of the anchor.
+        let mut unattributed = mismatching;
+        let mut attributed: Vec<(NodeId, usize)> = Vec::new();
+        for candidate in data.painted.iter().skip(anchor_pos + 1).rev() {
+            if data.anchored.contains(&candidate.node) || !data.painting.contains(&candidate.node) {
+                continue;
+            }
+            let mut overlap = 0usize;
+            unattributed.retain(|index| {
+                let x = (*index as u32) % width;
+                let y = (*index as u32) / width;
+                if rect_contains_pixel(candidate.paint_box, x, y) {
+                    overlap += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+            if overlap != 0 {
+                attributed.push((candidate.node, overlap));
+            }
+            if unattributed.is_empty() {
+                break;
+            }
+        }
+        if let Some((node, overlap)) = attributed.iter().max_by_key(|(_, overlap)| *overlap) {
+            let element = data
+                .labels
+                .get(node)
+                .cloned()
+                .unwrap_or_else(|| "element".into());
+            warnings.push(OverpaintWarning {
+                anchor: anchor.name.clone(),
+                element,
+                overlap_px: *overlap as u32,
+                count: 1,
+            });
+        }
+    }
+    warnings
+}
+
+/// Check one copy for CSS the renderer drops and for anchors later base paint covers.
+pub fn check(input: &Path, width: u32, height: u32, scale: f32) -> CheckReport {
+    let rendered = render_inner(input, width, height, scale);
+    let mut errors: Vec<CssCheckError> = rendered.css_errors.iter().map(css_check_error).collect();
+    errors.extend(rendered.ignored_errors);
+    CheckReport {
+        errors: dedupe_css_errors(errors),
+        warnings: dedupe_warnings(overpaint_warnings(&rendered.copy, &rendered.check_paint)),
+    }
+}
+
+fn count_suffix(count: u32) -> String {
+    if count > 1 {
+        format!(" ×{count}")
+    } else {
+        String::new()
+    }
+}
+
+fn error_line(error: &CssCheckError) -> String {
+    let location = if error.line == 0 {
+        error.source.clone()
+    } else {
+        format!("{}:{}:{}", error.source, error.line, error.column)
+    };
+    let declaration = if let (Some(property), Some(value)) = (&error.property, &error.value) {
+        format!("{property}: {value}")
+    } else {
+        error.declaration.clone()
+    };
+    let context = error
+        .selector
+        .as_ref()
+        .map_or(declaration.clone(), |selector| {
+            format!("{selector} {{ {declaration} }}")
+        });
+    format!(
+        "error {location} {context} dropped: {}{}",
+        error.reason,
+        count_suffix(error.count)
+    )
+}
+
+fn warning_line(warning: &OverpaintWarning) -> String {
+    format!(
+        "warn anchor {:?} painted over by {} ({} px){}",
+        warning.anchor,
+        warning.element,
+        warning.overlap_px,
+        count_suffix(warning.count)
+    )
+}
+
+fn plural(count: u32, one: &str, many: &str) -> String {
+    format!("{} {}", count, if count == 1 { one } else { many })
+}
+
+pub fn check_text(report: &CheckReport) -> String {
+    let mut out = String::new();
+    for error in &report.errors {
+        out.push_str(&error_line(error));
+        out.push('\n');
+    }
+    for warning in &report.warnings {
+        out.push_str(&warning_line(warning));
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "copy check: {}, {}\n",
+        plural(report.error_count(), "error", "errors"),
+        plural(report.warning_count(), "warning", "warnings")
+    ));
+    out
+}
+
+fn push_json_field(fields: &mut Vec<String>, name: &str, value: impl AsRef<str>) {
+    fields.push(format!(
+        "{}:{}",
+        json_string(name),
+        json_string(value.as_ref())
+    ));
+}
+
+fn check_error_json(error: &CssCheckError) -> String {
+    let mut fields = Vec::new();
+    push_json_field(&mut fields, "source", &error.source);
+    fields.push(format!(
+        "\"line\":{},\"column\":{}",
+        error.line, error.column
+    ));
+    if let Some(selector) = &error.selector {
+        push_json_field(&mut fields, "selector", selector);
+    }
+    if let Some(property) = &error.property {
+        push_json_field(&mut fields, "property", property);
+    }
+    if let Some(value) = &error.value {
+        push_json_field(&mut fields, "value", value);
+    }
+    push_json_field(&mut fields, "declaration", &error.declaration);
+    push_json_field(&mut fields, "reason", &error.reason);
+    fields.push(format!("\"count\":{}", error.count));
+    format!("{{{}}}", fields.join(","))
+}
+
+pub fn check_json(report: &CheckReport) -> String {
+    let errors = report
+        .errors
+        .iter()
+        .map(check_error_json)
+        .collect::<Vec<_>>()
+        .join(",");
+    let warnings = report
+        .warnings
+        .iter()
+        .map(|warning| {
+            format!(
+                "{{\"anchor\":{},\"element\":{},\"overlapPx\":{},\"count\":{}}}",
+                json_string(&warning.anchor),
+                json_string(&warning.element),
+                warning.overlap_px,
+                warning.count
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"errors\":[{}],\"warnings\":[{}],\"summary\":{{\"errors\":{},\"warnings\":{}}}}}",
+        errors,
+        warnings,
+        report.error_count(),
+        report.warning_count()
+    )
+}
+
+fn run_check(args: &[String]) {
+    let mut json = false;
+    let mut positional = Vec::new();
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else {
+            positional.push(arg.as_str());
+        }
+    }
+    if positional.len() != 1 && positional.len() != 4 {
+        eprintln!("usage: studio copy check <in.html> [width height scale] [--json]");
+        std::process::exit(2);
+    }
+    let report = check(
+        Path::new(positional[0]),
+        positional
+            .get(1)
+            .map_or(1440, |v| v.parse().expect("width")),
+        positional
+            .get(2)
+            .map_or(900, |v| v.parse().expect("height")),
+        positional.get(3).map_or(1.0, |v| v.parse().expect("scale")),
+    );
+    if json {
+        println!("{}", check_json(&report));
+    } else {
+        print!("{}", check_text(&report));
+    }
+    if report.error_count() != 0 {
+        std::process::exit(1);
     }
 }
 
@@ -550,6 +1153,10 @@ pub fn write_copy(copy: &CopyRender, out: &Path) {
 }
 
 pub fn run(args: &[String]) {
+    if args.first().map(String::as_str) == Some("check") {
+        run_check(&args[1..]);
+        return;
+    }
     if args.len() != 5 {
         eprintln!("usage: studio copy <in.html> <out-dir> <width> <height> <scale>");
         std::process::exit(2);

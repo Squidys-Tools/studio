@@ -1,4 +1,5 @@
 use crate::NodeTree;
+use crate::css_errors::{CssErrorReporter, CssErrorSink, CssParseError};
 use crate::events::{DragMode, EventQueue, WheelGesture, handle_dom_event};
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
@@ -384,6 +385,8 @@ pub struct BaseDocument {
     /// added, replaced or removed), so that CSSOM wrappers can detect that
     /// their cached rule data is stale.
     pub(crate) stylesheet_generation: u64,
+    /// CSS parse errors collected while loading this document's author styles.
+    pub(crate) css_errors: CssErrorSink,
     /// Map from form control node ID's to their associated forms node ID's
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
     /// Nodes that contain sub documents
@@ -555,6 +558,7 @@ impl BaseDocument {
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),
             stylesheet_generation: 0,
+            css_errors: CssErrorSink::default(),
             font_ctx,
             #[cfg(feature = "parallel-construct")]
             thread_font_contexts: ThreadLocal::new(),
@@ -1408,6 +1412,7 @@ impl BaseDocument {
                                     guard: self.guard.clone(),
                                     net_provider: self.net_provider.clone(),
                                     abort_signal: self.abort_signal.clone(),
+                                    css_errors: self.css_errors.clone(),
                                 },
                             ),
                         );
@@ -1421,7 +1426,7 @@ impl BaseDocument {
         // The document parser already supplies the style element's text.
         // HTML raw text and XML CDATA must retain literal entity spellings.
         let css = self.nodes[target_id].text_content();
-        let sheet = self.make_stylesheet(&css, Origin::Author);
+        let sheet = self.make_stylesheet_with_source(&css, Origin::Author, Some("<style>".into()));
         self.add_stylesheet_for_node(sheet, target_id);
     }
 
@@ -1457,7 +1462,28 @@ impl BaseDocument {
         self.stylist.append_stylesheet(sheet.0, &self.guard.read());
     }
 
+    /// A snapshot of the CSS parse errors collected while loading this document.
+    pub fn css_parse_errors(&self) -> Vec<CssParseError> {
+        self.css_errors
+            .lock()
+            .map_or_else(|_| Vec::new(), |e| e.clone())
+    }
+
+    pub(crate) fn css_error_reporter(&self, source: Option<String>) -> CssErrorReporter {
+        CssErrorReporter::new(self.css_errors.clone(), source)
+    }
+
     pub fn make_stylesheet(&self, css: impl AsRef<str>, origin: Origin) -> DocumentStyleSheet {
+        self.make_stylesheet_with_source(css, origin, None)
+    }
+
+    fn make_stylesheet_with_source(
+        &self,
+        css: impl AsRef<str>,
+        origin: Origin,
+        source: Option<String>,
+    ) -> DocumentStyleSheet {
+        let reporter = self.css_error_reporter(source);
         let data = Stylesheet::from_str(
             css.as_ref(),
             self.url.url_extra_data(),
@@ -1471,8 +1497,9 @@ impl BaseDocument {
                 shell_provider: self.shell_provider.clone(),
                 abort_signal: self.abort_signal.clone(),
                 import_depth: 0,
+                css_errors: self.css_errors.clone(),
             }),
-            None,
+            Some(&reporter),
             QuirksMode::NoQuirks,
             AllowImportRules::Yes,
         );
@@ -1482,7 +1509,8 @@ impl BaseDocument {
 
     pub fn upsert_stylesheet_for_node(&mut self, node_id: NodeId) {
         let raw_styles = self.nodes[node_id].text_content();
-        let sheet = self.make_stylesheet(raw_styles, Origin::Author);
+        let sheet =
+            self.make_stylesheet_with_source(raw_styles, Origin::Author, Some("<style>".into()));
         self.add_stylesheet_for_node(sheet, node_id);
     }
 

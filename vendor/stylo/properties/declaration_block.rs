@@ -1739,10 +1739,6 @@ fn report_one_css_error(
                 return;
             }
         }
-        if !name.is_empty() {
-            // We don't care about the whole declaration, just the property name
-            error_string = Cow::Borrowed(name);
-        }
     }
 
     if let Some(ref property) = property {

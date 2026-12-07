@@ -718,7 +718,12 @@ impl ElementData {
                 })
     }
 
-    pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
+    pub fn flush_style_attribute(
+        &mut self,
+        guard: &SharedRwLock,
+        url_extra_data: &UrlExtraData,
+        error_reporter: Option<&dyn style::error_reporting::ParseErrorReporter>,
+    ) {
         let style = self.attrs.iter().find(|attr| {
             attr.name.ns == markup5ever::ns!() && attr.name.local == local_name!("style")
         });
@@ -726,7 +731,7 @@ impl ElementData {
             ServoArc::new(guard.wrap(parse_style_attribute(
                 &attr.value,
                 url_extra_data,
-                None,
+                error_reporter,
                 QuirksMode::NoQuirks,
                 CssRuleType::Style,
             )))

@@ -40,6 +40,7 @@ mod document;
 pub mod node;
 
 mod config;
+mod css_errors;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod debug;
@@ -70,6 +71,7 @@ mod tree;
 
 mod url;
 
+pub use css_errors::{CssErrorKind, CssParseError};
 pub use cssom::{CssRuleInfo, CssomError};
 pub use resolved_style::{
     css_property_is_supported, parse_transform_matrix, resolved_style_property_names,

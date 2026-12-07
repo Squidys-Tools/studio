@@ -38,6 +38,20 @@ Compositing `base`, then every `anchor/*` in paint order, gives back `color`. Th
 
 The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, anchor pixels outside the subtree are zero, and an ancestor's opacity multiplies both color and alpha inside it. The CLI does not yet apply states or vars; those belong to the film core that calls this renderer.
 
+### Validation
+
+`studio copy check <in.html> [width height scale] [--json]` validates a copy without writing layers. Width, height and scale default to `1440 900 1`.
+
+Stdout is one compact line per distinct finding (`×N` marks repeated identical findings), then one summary line:
+
+```text
+error <style>:4:3 .card { made-up-property: 1px } dropped: unsupported property
+warn anchor "search" painted over by div.overlay (1240 px)
+copy check: 1 error, 1 warning
+```
+
+Errors are declarations, selectors or rules Stylo drops, plus a small explicit list of parsed properties Blitz is known to ignore. Warnings are anchors whose pixels are covered by a later-painted non-anchored element, breaking reconstruction from `base` plus anchor layers. `--json` prints one object with `errors`, `warnings` and `summary`. Exit status is 1 when there are errors, 0 when there are only warnings or no findings.
+
 ## How layers are painted
 
 Blitz's painter (`blitz-paint/src/render.rs`) walks the tree once, from `render_element` to `draw_children`, carrying transforms, clips and opacity. A layer is the same walk with a filter:
