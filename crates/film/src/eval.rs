@@ -636,6 +636,43 @@ pub fn cues(film: &Film, params: &BTreeMap<String, f64>, anchors: &Anchors) -> R
     Ok(out)
 }
 
+/// Cue times, then `(start, end)` per script action, both in film order.
+pub type Timings = (Vec<f64>, Vec<(f64, f64)>);
+
+/// When each cue and each script action happens.
+pub fn timings(film: &Film, params: &BTreeMap<String, f64>, anchors: &Anchors) -> R<Timings> {
+    let cx = Ctx::new(film, params, anchors, None);
+    let cues = film
+        .cues
+        .iter()
+        .enumerate()
+        .map(|(i, cue)| {
+            cx.memo(format!("cue:{i}"), format!("cues[{i}].at"), || {
+                cx.eval(&cue.at, None)
+            })?
+            .num()
+            .or_else(fail)
+        })
+        .collect::<R<_>>()?;
+    let actions = film
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(i, action)| {
+            let at = cx
+                .memo(
+                    format!("action:{i}"),
+                    format!("script.actions[{i}].at"),
+                    || cx.eval(&action.at, None),
+                )?
+                .num()
+                .or_else(fail)?;
+            Ok((at, at + span(&action.kind)))
+        })
+        .collect::<R<_>>()?;
+    Ok((cues, actions))
+}
+
 /// What the copy shows at `t` because of the script: pointer, typed text, scroll offsets,
 /// and the discrete actions that have fired.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -883,9 +920,6 @@ pub fn check(film: &Film, anchors: Option<&Anchors>) -> Vec<Problem> {
             );
         }
     }
-    if !out.is_empty() {
-        return out;
-    }
 
     let lenient = Anchors {
         lenient: true,
@@ -894,9 +928,13 @@ pub fn check(film: &Film, anchors: Option<&Anchors>) -> Vec<Problem> {
     let anchors = anchors.unwrap_or(&lenient);
     let params = match film.resolve_params(&BTreeMap::new()) {
         Ok(p) => p,
-        Err(p) => return vec![p],
+        Err(p) => {
+            out.push(p);
+            return out;
+        }
     };
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeSet<(String, String)> =
+        out.iter().map(|p| (p.at.clone(), p.msg.clone())).collect();
     let mut note = |p: Problem, out: &mut Vec<Problem>| {
         if seen.insert((p.at.clone(), p.msg.clone())) {
             out.push(p);
