@@ -11,6 +11,7 @@ use std::fs::{File, create_dir_all};
 use std::io::BufWriter;
 use std::path::Path;
 use std::time::Instant;
+use style::computed_values::overflow_x::T as Overflow;
 use style::values::computed::Contain;
 use style::values::generics::color::GenericColor;
 use style_traits::ToCss as _;
@@ -70,6 +71,7 @@ pub struct OverpaintWarning {
 pub struct CheckReport {
     pub errors: Vec<CssCheckError>,
     pub warnings: Vec<OverpaintWarning>,
+    pub notes: Vec<CssCheckError>,
 }
 
 impl CheckReport {
@@ -79,6 +81,10 @@ impl CheckReport {
 
     pub fn warning_count(&self) -> u32 {
         self.warnings.iter().map(|w| w.count).sum()
+    }
+
+    pub fn note_count(&self) -> u32 {
+        self.notes.iter().map(|n| n.count).sum()
     }
 }
 
@@ -91,9 +97,11 @@ struct CheckPaintData {
 
 struct RenderedCopy {
     copy: CopyRender,
+    document: blitz_html::HtmlDocument,
     check_paint: CheckPaintData,
     css_errors: Vec<CssParseError>,
     ignored_errors: Vec<CssCheckError>,
+    style_positions: HashMap<NodeId, StyleContentPosition>,
 }
 
 fn valid_anchor_name(name: &str) -> bool {
@@ -452,6 +460,374 @@ fn element_may_paint(node: &blitz_dom::Node) -> bool {
     !outline.outline_style.none_or_hidden() && outline.outline_width.0.to_f32_px() > 0.0
 }
 
+#[derive(Clone, Copy)]
+struct StyleContentPosition {
+    line: u32,
+    column: u32,
+}
+
+struct InlineStyleBlock {
+    content: String,
+    position: StyleContentPosition,
+}
+
+fn ascii_at(bytes: &[u8], offset: usize, text: &[u8]) -> bool {
+    bytes
+        .get(offset..offset.saturating_add(text.len()))
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(text))
+}
+
+fn is_tag_delimiter(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/' | b'>')
+}
+
+fn find_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut quote = None;
+    for (index, byte) in bytes.iter().copied().enumerate().skip(start) {
+        if let Some(quoted) = quote {
+            if byte == quoted {
+                quote = None;
+            }
+        } else if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+        } else if byte == b'>' {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn find_style_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start;
+    while index + 7 < bytes.len() {
+        if bytes[index] == b'<'
+            && bytes.get(index + 1) == Some(&b'/')
+            && ascii_at(bytes, index + 2, b"style")
+            && is_tag_delimiter(bytes[index + 7])
+        {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn normalize_newlines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn html_line_column(html: &str, offset: usize) -> StyleContentPosition {
+    let prefix = &html[..offset];
+    let line = prefix.bytes().filter(|byte| *byte == b'\n').count() as u32 + 1;
+    let line_start = prefix.rfind('\n').map_or(0, |index| index + 1);
+    let column = html[line_start..offset]
+        .chars()
+        .map(|c| c.len_utf16() as u32)
+        .sum::<u32>()
+        + 1;
+    StyleContentPosition { line, column }
+}
+
+fn scan_inline_style_blocks(html: &str) -> Vec<InlineStyleBlock> {
+    let bytes = html.as_bytes();
+    let mut blocks = Vec::new();
+    let mut index = 0;
+    while index + 6 < bytes.len() {
+        if bytes[index] == b'<'
+            && ascii_at(bytes, index + 1, b"style")
+            && is_tag_delimiter(bytes[index + 6])
+            && let Some(open_end) = find_tag_end(bytes, index + 6)
+        {
+            let content_start = open_end + 1;
+            let content_end = find_style_end(bytes, content_start).unwrap_or(bytes.len());
+            blocks.push(InlineStyleBlock {
+                content: normalize_newlines(&html[content_start..content_end]),
+                position: html_line_column(html, content_start),
+            });
+            index = content_end;
+            continue;
+        }
+        index += 1;
+    }
+    blocks
+}
+
+/// Map each DOM `<style>` node to the start of its text in the HTML file. The
+/// exact-text scan skips `<style>`-looking text in scripts and comments; the
+/// positional fallback keeps malformed copies diagnostic rather than panicking.
+fn inline_style_positions(
+    html: &str,
+    document: &blitz_html::HtmlDocument,
+) -> HashMap<NodeId, StyleContentPosition> {
+    let blocks = scan_inline_style_blocks(html);
+    let mut positions = HashMap::new();
+    let mut next_block = 0;
+    for (node_id, node) in document.tree().iter() {
+        let Some(element) = node.element_data() else {
+            continue;
+        };
+        if element.name.local != local_name!("style") {
+            continue;
+        }
+        let content = normalize_newlines(&node.text_content());
+        let exact = (next_block..blocks.len()).find(|&index| blocks[index].content == content);
+        let index = exact.or_else(|| (next_block < blocks.len()).then_some(next_block));
+        if let Some(index) = index {
+            positions.insert(node_id, blocks[index].position);
+            next_block = index + 1;
+        }
+    }
+    positions
+}
+
+#[derive(Clone, Copy)]
+enum StaticNoteRule {
+    Always,
+    AccentColor,
+    ContainIntrinsicSize,
+    ContentVisibility,
+    FontSynthesis,
+    Resize,
+    ScrollbarGutter,
+    WillChange,
+}
+
+/// Properties whose absence cannot change the single static frame a copy renders.
+/// This is deliberately an explicit allow-list, not a support heuristic: unlisted
+/// properties remain errors. Contextual rules only return a note when they can
+/// prove the static-frame effect is absent; otherwise they conservatively error.
+const STATIC_FRAME_NOTES: &[(&str, StaticNoteRule)] = &[
+    ("accent-color", StaticNoteRule::AccentColor), // Only form controls paint an accent color.
+    ("animation", StaticNoteRule::Always), // Copies carry motion in frame variables, so CSS animations are inert.
+    ("animation-delay", StaticNoteRule::Always), // Animation timing cannot alter one unanimated frame.
+    ("animation-direction", StaticNoteRule::Always), // Animation direction cannot alter one unanimated frame.
+    ("animation-duration", StaticNoteRule::Always), // Animation timing cannot alter one unanimated frame.
+    ("animation-fill-mode", StaticNoteRule::Always), // Copies pin animated state explicitly instead of using fill mode.
+    ("animation-iteration-count", StaticNoteRule::Always), // Repetition cannot alter one unanimated frame.
+    ("animation-name", StaticNoteRule::Always), // Copies carry motion in frame variables, so keyframes are inert.
+    ("animation-play-state", StaticNoteRule::Always), // Play state cannot alter one unanimated frame.
+    ("animation-timing-function", StaticNoteRule::Always), // Easing cannot alter one unanimated frame.
+    ("app-region", StaticNoteRule::Always), // Drag regions are window interaction chrome, not page paint.
+    ("-webkit-app-region", StaticNoteRule::Always), // Drag regions are window interaction chrome, not page paint.
+    (
+        "contain-intrinsic-size",
+        StaticNoteRule::ContainIntrinsicSize,
+    ), // Only size-contained or skipped content can use it.
+    ("content-visibility", StaticNoteRule::ContentVisibility), // Only values that skip or contain matched content can paint differently.
+    ("cursor", StaticNoteRule::Always), // The cursor is input feedback outside the page raster.
+    ("font-synthesis", StaticNoteRule::FontSynthesis), // Only the initial value is guaranteed not to change synthesis.
+    ("overscroll-behavior", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
+    ("overscroll-behavior-block", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
+    ("overscroll-behavior-inline", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
+    ("overscroll-behavior-x", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
+    ("overscroll-behavior-y", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
+    ("pointer-events", StaticNoteRule::Always), // Hit testing does not change painted pixels.
+    ("resize", StaticNoteRule::Resize), // Only a visible resize handle can appear in a static frame.
+    ("scroll-behavior", StaticNoteRule::Always), // Smooth versus instant scrolling is motion outside a still frame.
+    ("scroll-padding", StaticNoteRule::Always), // Snap padding only affects scroll positioning, not fixed-frame paint.
+    ("scroll-padding-block", StaticNoteRule::Always), // Snap padding only affects scroll positioning, not fixed-frame paint.
+    ("scroll-padding-inline", StaticNoteRule::Always), // Snap padding only affects scroll positioning, not fixed-frame paint.
+    ("scrollbar-gutter", StaticNoteRule::ScrollbarGutter), // `auto` is initial; `stable` reserves layout space and stays an error.
+    ("touch-action", StaticNoteRule::Always), // Touch gesture routing is input behavior, not paint.
+    ("transition", StaticNoteRule::Always), // Copies carry motion in frame variables, so CSS transitions are inert.
+    ("transition-delay", StaticNoteRule::Always), // Transition timing cannot alter one unanimated frame.
+    ("transition-duration", StaticNoteRule::Always), // Transition timing cannot alter one unanimated frame.
+    ("transition-property", StaticNoteRule::Always), // Choosing transition properties cannot alter one unanimated frame.
+    ("transition-timing-function", StaticNoteRule::Always), // Easing cannot alter one unanimated frame.
+    ("user-select", StaticNoteRule::Always), // Selection behavior does not paint an unselected frame.
+    ("-webkit-user-select", StaticNoteRule::Always), // Selection behavior does not paint an unselected frame.
+    ("will-change", StaticNoteRule::WillChange), // Non-stacking hints are optimization-only; transform-like hints stay errors.
+];
+
+fn simple_class_selector(selector: Option<&str>) -> Option<&str> {
+    let class = selector?.strip_prefix('.')?;
+    (!class.is_empty()
+        && class
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then_some(class)
+}
+
+fn simple_class_nodes(
+    document: &blitz_html::HtmlDocument,
+    selector: Option<&str>,
+) -> Option<Vec<NodeId>> {
+    let class = simple_class_selector(selector)?;
+    let nodes = document
+        .tree()
+        .iter()
+        .filter_map(|(node_id, node)| {
+            let element = node.element_data()?;
+            let matches = element
+                .attr(local_name!("class"))
+                .is_some_and(|classes| classes.split_ascii_whitespace().any(|c| c == class));
+            matches.then_some(node_id)
+        })
+        .collect();
+    Some(nodes)
+}
+
+fn simple_selector_matches_no_elements(
+    document: &blitz_html::HtmlDocument,
+    selector: Option<&str>,
+) -> bool {
+    simple_class_nodes(document, selector).is_some_and(|nodes| nodes.is_empty())
+}
+
+fn is_accent_control(element: &blitz_dom::ElementData) -> bool {
+    let tag = &element.name.local;
+    if *tag == local_name!("progress") || *tag == local_name!("select") {
+        return true;
+    }
+    if *tag != local_name!("input") {
+        return false;
+    }
+    element.attr(local_name!("type")).is_some_and(|kind| {
+        kind.eq_ignore_ascii_case("checkbox")
+            || kind.eq_ignore_ascii_case("radio")
+            || kind.eq_ignore_ascii_case("range")
+    })
+}
+
+fn subtree_has_accent_control(document: &blitz_html::HtmlDocument, root: NodeId) -> bool {
+    let mut stack = vec![root];
+    while let Some(node_id) = stack.pop() {
+        let node = &document.tree()[node_id];
+        if node.element_data().is_some_and(is_accent_control) {
+            return true;
+        }
+        stack.extend(node.children.iter().copied());
+    }
+    false
+}
+
+fn accent_color_cannot_paint(document: &blitz_html::HtmlDocument, selector: Option<&str>) -> bool {
+    let Some(nodes) = simple_class_nodes(document, selector) else {
+        return false;
+    };
+    nodes
+        .iter()
+        .all(|node_id| !subtree_has_accent_control(document, *node_id))
+}
+
+fn resize_cannot_paint(
+    document: &blitz_html::HtmlDocument,
+    selector: Option<&str>,
+    value: Option<&str>,
+) -> bool {
+    let Some(nodes) = simple_class_nodes(document, selector) else {
+        return false;
+    };
+    let is_none = value.is_some_and(|value| value.trim().eq_ignore_ascii_case("none"));
+    nodes.iter().all(|node_id| {
+        let node = &document.tree()[*node_id];
+        let Some(element) = node.element_data() else {
+            return true;
+        };
+        if element.name.local == local_name!("textarea") {
+            return false;
+        }
+        if is_none {
+            return true;
+        }
+        if element.name.local == local_name!("iframe") {
+            return false;
+        }
+        let Some(styles) = node.primary_styles() else {
+            return false;
+        };
+        let box_style = styles.get_box();
+        matches!(box_style.overflow_x, Overflow::Visible)
+            && matches!(box_style.overflow_y, Overflow::Visible)
+    })
+}
+
+fn font_synthesis_is_initial(value: Option<&str>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    if value.trim().eq_ignore_ascii_case("initial") {
+        return true;
+    }
+    let mut weight = false;
+    let mut style = false;
+    let mut small_caps = false;
+    let mut position = false;
+    for token in value.split_whitespace() {
+        if token.eq_ignore_ascii_case("weight") && !weight {
+            weight = true;
+        } else if token.eq_ignore_ascii_case("style") && !style {
+            style = true;
+        } else if token.eq_ignore_ascii_case("small-caps") && !small_caps {
+            small_caps = true;
+        } else if token.eq_ignore_ascii_case("position") && !position {
+            position = true;
+        } else {
+            return false;
+        }
+    }
+    weight && style && small_caps && position
+}
+
+fn static_frame_note(document: &blitz_html::HtmlDocument, error: &CssCheckError) -> bool {
+    let Some(property) = error.property.as_deref() else {
+        return false;
+    };
+    let Some((_, rule)) = STATIC_FRAME_NOTES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(property))
+    else {
+        return false;
+    };
+    let selector = error.selector.as_deref();
+    let value = error.value.as_deref();
+    match rule {
+        StaticNoteRule::Always => true,
+        StaticNoteRule::AccentColor => accent_color_cannot_paint(document, selector),
+        StaticNoteRule::ContainIntrinsicSize => {
+            simple_selector_matches_no_elements(document, selector)
+        }
+        StaticNoteRule::ContentVisibility => {
+            if value.is_some_and(|value| value.trim().eq_ignore_ascii_case("visible")) {
+                true
+            } else if value.is_some_and(|value| {
+                value.trim().eq_ignore_ascii_case("auto")
+                    || value.trim().eq_ignore_ascii_case("hidden")
+            }) {
+                simple_selector_matches_no_elements(document, selector)
+            } else {
+                false
+            }
+        }
+        StaticNoteRule::FontSynthesis => font_synthesis_is_initial(value),
+        StaticNoteRule::Resize => resize_cannot_paint(document, selector, value),
+        StaticNoteRule::ScrollbarGutter => value.is_some_and(|value| {
+            value.trim().eq_ignore_ascii_case("auto")
+                || value.trim().eq_ignore_ascii_case("initial")
+        }),
+        StaticNoteRule::WillChange => value.is_some_and(|value| {
+            value.split(',').all(|part| {
+                let part = part.trim();
+                part.eq_ignore_ascii_case("auto")
+                    || part.eq_ignore_ascii_case("scroll-position")
+                    || part.eq_ignore_ascii_case("contents")
+            })
+        }),
+    }
+}
+
 fn unsupported_error(
     document: &blitz_html::HtmlDocument,
     node_id: NodeId,
@@ -529,7 +905,11 @@ fn dedupe_css_errors(errors: Vec<CssCheckError>) -> Vec<CssCheckError> {
             error.reason.clone(),
         );
         if let Some(index) = positions.get(&key).copied() {
-            out[index].count += 1;
+            out[index].count += error.count;
+            if (error.line, error.column) < (out[index].line, out[index].column) {
+                out[index].line = error.line;
+                out[index].column = error.column;
+            }
         } else {
             positions.insert(key, out.len());
             out.push(error);
@@ -562,6 +942,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
     let pw = (width as f32 * scale) as u32;
     let ph = (height as f32 * scale) as u32;
     let loaded = load_document(input, width, height, scale);
+    let html = loaded.html;
     let mut document = loaded.document;
     let discovered = discover_anchors(&document);
     let anchor_nodes: Vec<NodeId> = discovered.iter().map(|(id, _)| *id).collect();
@@ -720,9 +1101,11 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
     }
     let css_errors = document.css_parse_errors();
     let ignored_errors = unsupported_computed_errors(&document);
+    let style_positions = inline_style_positions(&html, &document);
 
     RenderedCopy {
         copy,
+        document,
         check_paint: CheckPaintData {
             painted,
             anchored,
@@ -731,6 +1114,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
         },
         css_errors,
         ignored_errors,
+        style_positions,
     }
 }
 
@@ -738,7 +1122,15 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
     render_inner(input, width, height, scale).copy
 }
 
-fn css_check_error(error: &CssParseError) -> CssCheckError {
+fn style_source_node(source: &str) -> Option<NodeId> {
+    let id = source.strip_prefix("<style:")?.strip_suffix('>')?;
+    id.parse::<u64>().ok().map(NodeId::from_u64)
+}
+
+fn css_check_error(
+    error: &CssParseError,
+    style_positions: &HashMap<NodeId, StyleContentPosition>,
+) -> CssCheckError {
     let reason = match error.kind {
         CssErrorKind::UnsupportedProperty => "unsupported property",
         CssErrorKind::InvalidValue => "invalid value",
@@ -747,7 +1139,7 @@ fn css_check_error(error: &CssParseError) -> CssCheckError {
         CssErrorKind::InvalidRule => "invalid rule",
         CssErrorKind::UnsupportedDescriptor => "unsupported descriptor",
     };
-    CssCheckError {
+    let mut out = CssCheckError {
         source: error.source.clone(),
         line: error.line,
         column: error.column,
@@ -757,7 +1149,20 @@ fn css_check_error(error: &CssParseError) -> CssCheckError {
         declaration: error.declaration.clone(),
         reason: reason.into(),
         count: 1,
+    };
+    if let Some(node_id) = style_source_node(&out.source) {
+        out.source = "<style>".into();
+        if let Some(position) = style_positions.get(&node_id)
+            && out.line != 0
+        {
+            let stylesheet_line = out.line - 1;
+            out.line = position.line + stylesheet_line;
+            if stylesheet_line == 0 {
+                out.column = position.column + out.column.saturating_sub(1);
+            }
+        }
     }
+    out
 }
 
 fn compose_over(mut dst: [u8; 4], src: [u8; 4]) -> [u8; 4] {
@@ -875,12 +1280,31 @@ fn overpaint_warnings(copy: &CopyRender, data: &CheckPaintData) -> Vec<Overpaint
 
 /// Check one copy for CSS the renderer drops and for anchors later base paint covers.
 pub fn check(input: &Path, width: u32, height: u32, scale: f32) -> CheckReport {
-    let rendered = render_inner(input, width, height, scale);
-    let mut errors: Vec<CssCheckError> = rendered.css_errors.iter().map(css_check_error).collect();
-    errors.extend(rendered.ignored_errors);
+    let RenderedCopy {
+        copy,
+        document,
+        check_paint,
+        css_errors,
+        ignored_errors,
+        style_positions,
+    } = render_inner(input, width, height, scale);
+    let mut errors = Vec::new();
+    let mut notes = Vec::new();
+    for error in css_errors
+        .iter()
+        .map(|error| css_check_error(error, &style_positions))
+        .chain(ignored_errors)
+    {
+        if static_frame_note(&document, &error) {
+            notes.push(error);
+        } else {
+            errors.push(error);
+        }
+    }
     CheckReport {
         errors: dedupe_css_errors(errors),
-        warnings: dedupe_warnings(overpaint_warnings(&rendered.copy, &rendered.check_paint)),
+        warnings: dedupe_warnings(overpaint_warnings(&copy, &check_paint)),
+        notes: dedupe_css_errors(notes),
     }
 }
 
@@ -892,7 +1316,7 @@ fn count_suffix(count: u32) -> String {
     }
 }
 
-fn error_line(error: &CssCheckError) -> String {
+fn css_finding_line(severity: &str, error: &CssCheckError) -> String {
     let location = if error.line == 0 {
         error.source.clone()
     } else {
@@ -910,7 +1334,7 @@ fn error_line(error: &CssCheckError) -> String {
             format!("{selector} {{ {declaration} }}")
         });
     format!(
-        "error {location} {context} dropped: {}{}",
+        "{severity} {location} {context} dropped: {}{}",
         error.reason,
         count_suffix(error.count)
     )
@@ -933,17 +1357,22 @@ fn plural(count: u32, one: &str, many: &str) -> String {
 pub fn check_text(report: &CheckReport) -> String {
     let mut out = String::new();
     for error in &report.errors {
-        out.push_str(&error_line(error));
+        out.push_str(&css_finding_line("error", error));
         out.push('\n');
     }
     for warning in &report.warnings {
         out.push_str(&warning_line(warning));
         out.push('\n');
     }
+    for note in &report.notes {
+        out.push_str(&css_finding_line("note", note));
+        out.push('\n');
+    }
     out.push_str(&format!(
-        "copy check: {}, {}\n",
+        "copy check: {}, {}, {}\n",
         plural(report.error_count(), "error", "errors"),
-        plural(report.warning_count(), "warning", "warnings")
+        plural(report.warning_count(), "warning", "warnings"),
+        plural(report.note_count(), "note", "notes")
     ));
     out
 }
@@ -999,12 +1428,20 @@ pub fn check_json(report: &CheckReport) -> String {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let notes = report
+        .notes
+        .iter()
+        .map(check_error_json)
+        .collect::<Vec<_>>()
+        .join(",");
     format!(
-        "{{\"errors\":[{}],\"warnings\":[{}],\"summary\":{{\"errors\":{},\"warnings\":{}}}}}",
+        "{{\"errors\":[{}],\"warnings\":[{}],\"notes\":[{}],\"summary\":{{\"errors\":{},\"warnings\":{},\"notes\":{}}}}}",
         errors,
         warnings,
+        notes,
         report.error_count(),
-        report.warning_count()
+        report.warning_count(),
+        report.note_count()
     )
 }
 

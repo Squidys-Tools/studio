@@ -1426,7 +1426,8 @@ impl BaseDocument {
         // The document parser already supplies the style element's text.
         // HTML raw text and XML CDATA must retain literal entity spellings.
         let css = self.nodes[target_id].text_content();
-        let sheet = self.make_stylesheet_with_source(&css, Origin::Author, Some("<style>".into()));
+        let source = format!("<style:{}>", target_id.as_u64());
+        let sheet = self.make_stylesheet_with_source(&css, Origin::Author, Some(source));
         self.add_stylesheet_for_node(sheet, target_id);
     }
 

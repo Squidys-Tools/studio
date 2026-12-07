@@ -45,12 +45,17 @@ The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, 
 Stdout is one compact line per distinct finding (`×N` marks repeated identical findings), then one summary line:
 
 ```text
-error <style>:4:3 .card { made-up-property: 1px } dropped: unsupported property
+error <style>:40:3 .card { writing-mode: vertical-rl } dropped: unsupported property
 warn anchor "search" painted over by div.overlay (1240 px)
-copy check: 1 error, 1 warning
+note <style>:55:3 .scroller { scroll-padding-block: 28px } dropped: unsupported property
+copy check: 1 error, 1 warning, 1 note
 ```
 
-Errors are declarations, selectors or rules Stylo drops, plus a small explicit list of parsed properties Blitz is known to ignore. Warnings are anchors whose pixels are covered by a later-painted non-anchored element, breaking reconstruction from `base` plus anchor layers. `--json` prints one object with `errors`, `warnings` and `summary`. Exit status is 1 when there are errors, 0 when there are only warnings or no findings.
+Errors are declarations, selectors or rules Stylo drops when they can change pixels in the static frame, plus a small explicit list of parsed properties Blitz is known to ignore. Notes are dropped declarations an explicit per-property table proves cannot change a static frame: interaction-only CSS such as `app-region`, scroll-positioning CSS such as `scroll-padding-block`, time-only transition/animation CSS, and context-proved cases such as `content-visibility: visible`. Unlisted or unproven properties stay errors; for example `scrollbar-gutter: stable` reserves layout space, and `will-change: transform` can change stacking. Warnings are anchors whose pixels are covered by a later-painted non-anchored element, breaking reconstruction from `base` plus anchor layers.
+
+For `<style>` elements, locations use `<style>:line:column` where `line` is the line in the HTML file (not the stylesheet-relative line). The column is also in the HTML line for a declaration on the first line of stylesheet content; later lines keep their stylesheet column. Inline `style` attributes keep `style="":line:column`, external sheets keep their URL, and renderer-computed findings have no line. Identical findings are collapsed even when repeated identical `<style>` sheets put them at different HTML lines; the count is `×N` and the reported location is the first one.
+
+`--json` prints one object with `errors`, `warnings`, `notes` and `summary`; each collapsed finding keeps its count and first location. Exit status is 1 when there are errors, 0 when there are only warnings, only notes, or no findings.
 
 ## How layers are painted
 
