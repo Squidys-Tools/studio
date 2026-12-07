@@ -12,9 +12,9 @@ The bake-off rendered 12 frozen inkling states at 1440×900 ×4 with Blitz, Serv
 
 | Fork | Upstream | Role | Our changes |
 |---|---|---|---|
-| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp`, `text-overflow` (ellipsis or a string, either side, RTL), and `::placeholder` on inputs and textareas, and `text-align` on single-line input values. Its paint walk also takes the layer filters in `docs/copy-format.md` and can record transformed box geometry while painting. |
-| stylo | 0.25.0 from crates.io | CSS parsing and the cascade (Firefox's style engine) | Parses `-webkit-line-clamp` in Servo mode. |
-| taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. A block container's `line-clamp` counts the lines of nested blocks and ends its height at the clamp line. |
+| blitz | `56fe76f1` on GitHub | DOM, painting, text | Inline SVG paints with computed `fill`, `stroke` and the related properties. Adds `-webkit-line-clamp` (including the Chromium `display:-webkit-box; -webkit-box-orient:vertical` form), `text-overflow` (ellipsis or a string, either side, RTL), `:has()` selectors, container queries and container units through a bounded style/layout fixed-point pass, and `text-wrap: balance` for blocks of up to six lines. Also adds `::placeholder` on inputs and textareas, and `text-align` on single-line input values. Its paint walk also takes the layer filters in `docs/copy-format.md` and can record transformed box geometry while painting. |
+| stylo | 0.25.0 from crates.io | CSS parsing and the cascade (Firefox's style engine) | Parses `-webkit-line-clamp`, `-webkit-box-orient`/`display:-webkit-box`, `:has()`, `@container` rules, `container-name`/`container-type`, container units and `text-wrap: balance` in Servo mode, and carries a flag for styles whose matching depends on container size queries. |
+| taffy | 0.16.1 from crates.io | Block, flex and grid layout | Flex and grid containers take a size from `aspect-ratio`, as block containers already did. A block container's `line-clamp` counts the lines of nested blocks and ends its height at the clamp line. Block and flex layout apply inline-size and size containment (including the containment implied by `container-type`) when computing automatic sizes. |
 | vello_cpu | 0.4.0 from crates.io | CPU rasterization | Glyph coverage gets Skia's luminance-dependent sRGB mask gamma and contrast correction, matching Chromium on Windows. |
 
 Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fixture in `fixtures/renderer/`. Run them with `cargo test --release`. Unoptimized layout is too slow to test.
@@ -31,4 +31,6 @@ Each patch has a regression test in `crates/studio/tests/renderer.rs` with a fix
 
 ## Known gaps
 
+- **Writing mode.** `writing-mode` is still dropped. Blitz upstream has an incomplete writing-mode layout feature, but enabling it changes the whole layout coordinate pipeline and needs its own regression pass before it can be used for copies.
+- **Size containment in grid layout.** Inline-size and size containment are implemented for block and flex containers. Grid needs a separate empty-items sizing pass because its tracks both size the container and position its contents; explicit `contain:size`/`contain:strict` therefore remains diagnosed by `copy check` even though common block and flex container-type cases lay out correctly.
 - **Text rasterization.** Light-on-dark coverage now uses Skia's mask correction. The remaining text mismatch is the finer detail of glyph positioning, hinting and antialiasing; it is still about 7% of text pixels on the card-grid states.

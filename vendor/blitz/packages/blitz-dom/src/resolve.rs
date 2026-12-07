@@ -18,6 +18,8 @@ thread_local! {
     static TEXT_TRANSFORMER: RefCell<Option<Box<parley_web::TextTransformer>>> = const { RefCell::new(None) };
 }
 
+use style::computed_value_flags::ComputedValueFlags;
+use style::invalidation::element::restyle_hints::RestyleHint;
 use taffy::AvailableSpace;
 
 use crate::{
@@ -36,6 +38,41 @@ use crate::{
 };
 
 impl BaseDocument {
+    /// Whether any element's style is controlled by a container size query or uses
+    /// container query units, meaning that it depends on the laid-out size of an
+    /// ancestor container.
+    fn uses_container_size_queries(&self) -> bool {
+        self.nodes.iter().any(|(_, node)| {
+            node.primary_styles().is_some_and(|style| {
+                style.flags.intersects(
+                    ComputedValueFlags::DEPENDS_ON_CONTAINER_SIZE_QUERY
+                        | ComputedValueFlags::USES_CONTAINER_UNITS,
+                )
+            })
+        })
+    }
+
+    /// The current content-box sizes of all size containers, in tree order.
+    fn size_container_sizes(&self) -> Vec<(NodeId, Option<(f32, f32)>)> {
+        self.nodes
+            .iter()
+            .filter_map(|(node_id, node)| {
+                let style = node.primary_styles()?;
+                style
+                    .get_box()
+                    .get_container_type()
+                    .is_size_container_type()
+                    .then(|| {
+                        let size = node.try_layout_data().map(|layout| {
+                            let size = layout.unrounded_layout.content_box_size();
+                            (size.width, size.height)
+                        });
+                        (node_id, size)
+                    })
+            })
+            .collect()
+    }
+
     /// Restyle the tree and then relayout it
     pub fn resolve(&mut self, current_time_for_animations: f64) {
         if self.root_node().first_element_child().is_none() {
@@ -77,43 +114,70 @@ impl BaseDocument {
         // accumulated since the last resolve as a single device rebuild.
         self.flush_pending_device_changes();
 
-        // we need to resolve stylist first since it will need to drive our layout bits
-        self.resolve_stylist(current_time_for_animations);
-        timer.record_time("style");
+        // Container size queries and container query units depend on layout results,
+        // while layout depends on the styles they control. Resolve the dependency with
+        // a bounded fixed-point loop: lay out once without useful container sizes, then
+        // restyle using those sizes and repeat while container sizes keep changing.
+        let mut container_query_pass = 0usize;
+        let mut previous_container_sizes = None;
+        let mut uses_container_size_queries_cache = None;
+        loop {
+            // we need to resolve stylist first since it will need to drive our layout bits
+            self.resolve_stylist(current_time_for_animations);
+            timer.record_time("style");
 
-        // Non-incremental mode is "every node is damaged every frame": mark the
-        // whole tree and let the same damage pipeline reconstruct and relayout
-        // everything.
-        if !self.incremental_layout {
-            self.mark_all_damaged();
-            timer.record_time("mark_all");
+            // Non-incremental mode is "every node is damaged every frame": mark the
+            // whole tree and let the same damage pipeline reconstruct and relayout
+            // everything.
+            if !self.incremental_layout {
+                self.mark_all_damaged();
+                timer.record_time("mark_all");
+            }
+
+            // Propagate damage flags (from mutation and restyles) up and down the tree
+            self.propagate_damage_flags(root_node_id);
+            timer.record_time("damage");
+
+            // Fix up tree for layout (insert anonymous blocks as necessary, etc)
+            self.resolve_layout_children();
+            #[cfg(debug_assertions)]
+            self.assert_layout_parents_consistent();
+            timer.record_time("construct");
+
+            self.resolve_deferred_tasks();
+            // Flush background/mask images from style to dedicated storage on the
+            // nodes whose style changed (queued by the style traversal and by
+            // pseudo-element box construction), fetching any not-yet-loaded images.
+            self.flush_pending_style_images();
+            timer.record_time("pconstruct");
+
+            // Next we resolve layout with the data resolved by stylist
+            self.resolve_layout();
+            self.clamp_viewport_scroll();
+            self.clamp_scroll_animation();
+            self.queue_scrollend_events();
+            self.check_resize_observers();
+            timer.record_time("layout");
+            self.nodes.bump_geometry_generation();
+
+            // The dependency flags are recorded while matching the first style pass,
+            // whether or not the query currently matches, so one scan suffices for all
+            // fixed-point passes in this resolve.
+            let uses_container_size_queries = *uses_container_size_queries_cache
+                .get_or_insert_with(|| self.uses_container_size_queries());
+            if !uses_container_size_queries {
+                break;
+            }
+            let container_sizes = self.size_container_sizes();
+            let settled = previous_container_sizes.as_ref() == Some(&container_sizes);
+            if settled || container_query_pass >= 7 {
+                break;
+            }
+            previous_container_sizes = Some(container_sizes);
+            container_query_pass += 1;
+            self.nodes[root_node_id].set_restyle_hint(RestyleHint::restyle_subtree());
+            timer.record_time("container_query_restyle");
         }
-
-        // Propagate damage flags (from mutation and restyles) up and down the tree
-        self.propagate_damage_flags(root_node_id);
-        timer.record_time("damage");
-
-        // Fix up tree for layout (insert anonymous blocks as necessary, etc)
-        self.resolve_layout_children();
-        #[cfg(debug_assertions)]
-        self.assert_layout_parents_consistent();
-        timer.record_time("construct");
-
-        self.resolve_deferred_tasks();
-        // Flush background/mask images from style to dedicated storage on the
-        // nodes whose style changed (queued by the style traversal and by
-        // pseudo-element box construction), fetching any not-yet-loaded images.
-        self.flush_pending_style_images();
-        timer.record_time("pconstruct");
-
-        // Next we resolve layout with the data resolved by stlist
-        self.resolve_layout();
-        self.clamp_viewport_scroll();
-        self.clamp_scroll_animation();
-        self.queue_scrollend_events();
-        self.check_resize_observers();
-        timer.record_time("layout");
-        self.nodes.bump_geometry_generation();
 
         // Resolve transforms
         let resolve_all = self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS);

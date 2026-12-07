@@ -59,6 +59,7 @@ copy_getters! {
     text_align_last: clone_text_align_last => get_text_align_last;
     text_transform: clone_text_transform => get_text_transform;
     text_wrap_mode: clone_text_wrap_mode => get_text_wrap_mode;
+    text_wrap_style: clone_text_wrap_style => get_text_wrap_style;
     touch_action: clone_touch_action => get_touch_action;
     unicode_bidi: clone_unicode_bidi => get_unicode_bidi;
     user_select: clone_user_select => get_user_select;

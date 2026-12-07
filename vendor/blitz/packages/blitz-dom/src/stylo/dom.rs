@@ -719,10 +719,21 @@ impl<'a> TElement for BlitzNode<'a> {
 
     fn query_container_size(
         &self,
-        _display: &style::values::specified::Display,
+        display: &style::values::specified::Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>> {
-        // FIXME: Implement container queries. For now this effectively disables them without panicking.
-        Default::default()
+        // A display:contents element generates no principal box, so it cannot be
+        // a size container even if container-type says otherwise.
+        if display.is_contents() {
+            return Default::default();
+        }
+        let Some(layout) = self.0.try_layout_data() else {
+            return Default::default();
+        };
+        let size = layout.unrounded_layout.content_box_size();
+        euclid::default::Size2D::new(
+            Some(app_units::Au::from_f32_px(size.width)),
+            Some(app_units::Au::from_f32_px(size.height)),
+        )
     }
 
     fn each_custom_state<F>(&self, _callback: F)

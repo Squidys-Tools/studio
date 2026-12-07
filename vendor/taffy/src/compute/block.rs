@@ -654,6 +654,7 @@ fn compute_inner(
     let align_content = style.align_content();
     let justify_items = style.justify_items();
     let line_clamp = style.line_clamp();
+    let contain = style.contain();
     drop(style);
 
     // 1. Generate items
@@ -662,8 +663,13 @@ fn compute_inner(
     // 2. Compute container width
     let container_outer_width = known_dimensions.width.unwrap_or_else(|| {
         let available_width = available_space.width.maybe_sub(content_box_inset.horizontal_axis_sum());
-        let intrinsic_width = determine_content_based_container_width(tree, &items, available_width)
-            + content_box_inset.horizontal_axis_sum();
+        // Size containment makes automatic sizing behave as if the box had no contents.
+        let content_width = if contain.contains(Contain::INLINE_SIZE) {
+            0.0
+        } else {
+            determine_content_based_container_width(tree, &items, available_width)
+        };
+        let intrinsic_width = content_width + content_box_inset.horizontal_axis_sum();
         intrinsic_width.maybe_clamp(min_size.width, max_size.width).maybe_max(Some(padding_border_size.width))
     });
 
@@ -731,10 +737,16 @@ fn compute_inner(
         block_ctx.bfc.line_clamp = outer_line_clamp;
     }
 
+    // The contents are still laid out (and can overflow), but block-size containment
+    // excludes them from the box's automatic height.
+    if contain.contains(Contain::BLOCK_SIZE) {
+        intrinsic_outer_height = resolved_content_box_inset.vertical_axis_sum();
+    }
+
     // Root BFCs contain floats: the content height extends to the bottom margin edge of any
     // floated descendant, and the container's bottom padding and border sit below that
     #[cfg(feature = "float_layout")]
-    if block_ctx.is_bfc_root() || establishes_new_bfc {
+    if (block_ctx.is_bfc_root() || establishes_new_bfc) && !contain.contains(Contain::BLOCK_SIZE) {
         intrinsic_outer_height = intrinsic_outer_height
             .max(block_ctx.floated_content_height_contribution() + resolved_content_box_inset.bottom);
     }

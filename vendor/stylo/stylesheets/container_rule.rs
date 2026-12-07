@@ -351,6 +351,9 @@ impl ContainerCondition {
         if self.flags.contains(FeatureFlags::STYLE) {
             invalidation_flags.insert(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY);
         }
+        if !self.flags.container_axes().is_empty() {
+            invalidation_flags.insert(ComputedValueFlags::DEPENDS_ON_CONTAINER_SIZE_QUERY);
+        }
         let (container, info) = match result {
             Some(r) => (r.element, (r.info, r.style)),
             None => {

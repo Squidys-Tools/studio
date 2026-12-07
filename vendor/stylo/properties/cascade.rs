@@ -1326,6 +1326,7 @@ impl<'a> Cascade<'a> {
             | ComputedValueFlags::USES_VIEWPORT_UNITS
             | ComputedValueFlags::USES_FONT_OR_WM_RELATIVE_UNITS
             | ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY
+            | ComputedValueFlags::DEPENDS_ON_CONTAINER_SIZE_QUERY
             | ComputedValueFlags::USES_SIBLING_COUNT
             | ComputedValueFlags::USES_SIBLING_INDEX
             | ComputedValueFlags::USES_VISITED_DEPENDENT_PROPERTIES

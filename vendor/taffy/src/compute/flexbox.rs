@@ -201,6 +201,8 @@ struct AlgoConstants {
     /// Whether the node being laid out is a scroll container
     #[cfg(feature = "content_size")]
     is_scroll_container: bool,
+    /// The contain style of the container
+    contain: Contain,
     /// The gap of this section
     gap: Size<f32>,
     /// The align_items property of this node
@@ -781,6 +783,7 @@ fn compute_constants(
             .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment),
         border,
+        contain: style.contain(),
         gap,
         content_box_inset,
         padding_box_inset,
@@ -1485,8 +1488,16 @@ fn determine_container_main_size(
 ) {
     let dir = constants.dir;
     let main_content_box_inset = constants.content_box_inset.main_axis_sum(constants.dir);
+    let main_size_containment = if constants.is_row {
+        constants.contain.contains(Contain::INLINE_SIZE)
+    } else {
+        constants.contain.contains(Contain::BLOCK_SIZE)
+    };
 
     let outer_main_size: f32 = constants.node_outer_size.main(constants.dir).unwrap_or_else(|| {
+        if main_size_containment {
+            return main_content_box_inset;
+        }
         match available_space.main(dir) {
             AvailableSpace::Definite(main_axis_available_space) => {
                 let main_axis_gap = constants.gap.main(constants.dir);
@@ -2554,8 +2565,21 @@ fn determine_container_cross_size(
     node_size: Size<Option<f32>>,
     constants: &mut AlgoConstants,
 ) -> f32 {
-    let total_cross_axis_gap = sum_axis_gaps(constants.gap.cross(constants.dir), flex_lines.len());
-    let total_line_cross_size: f32 = flex_lines.iter().map(|line| line.cross_size).sum::<f32>();
+    let cross_size_containment = if constants.is_row {
+        constants.contain.contains(Contain::BLOCK_SIZE)
+    } else {
+        constants.contain.contains(Contain::INLINE_SIZE)
+    };
+    let total_cross_axis_gap = if cross_size_containment {
+        0.0
+    } else {
+        sum_axis_gaps(constants.gap.cross(constants.dir), flex_lines.len())
+    };
+    let total_line_cross_size: f32 = if cross_size_containment {
+        0.0
+    } else {
+        flex_lines.iter().map(|line| line.cross_size).sum()
+    };
 
     let padding_border_sum = constants.content_box_inset.cross_axis_sum(constants.dir);
     let cross_scrollbar_gutter = constants.scrollbar_gutter.cross(constants.dir);

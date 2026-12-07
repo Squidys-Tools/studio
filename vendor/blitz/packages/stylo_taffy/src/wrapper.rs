@@ -226,7 +226,17 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
     #[inline]
     fn contain(&self) -> taffy::Contain {
         let box_styles = self.style.get_box();
-        convert::contain(box_styles.contain, self.effective_display())
+        // container-type implies layout/style/size containment. Style containment does not
+        // affect Taffy, but the size axes do; layout containment is added so the box forms
+        // an independent formatting context as the spec requires. Taffy runs in the box's
+        // writing-mode axes, so inline size is always its horizontal axis.
+        let mut contain = box_styles.contain;
+        if box_styles.container_type.intersects(stylo::ContainerType::SIZE) {
+            contain |= stylo::Contain::LAYOUT | stylo::Contain::SIZE;
+        } else if box_styles.container_type.intersects(stylo::ContainerType::INLINE_SIZE) {
+            contain |= stylo::Contain::LAYOUT | stylo::Contain::INLINE_SIZE;
+        }
+        convert::contain(contain, self.effective_display())
     }
 
     #[inline]

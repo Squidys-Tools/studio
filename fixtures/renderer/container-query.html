@@ -1,0 +1,17 @@
+<!doctype html><style>
+body{margin:0;background:#fff}
+.container{box-sizing:border-box;width:200px;height:100px;padding:10px;container-type:inline-size;container-name:reader;background:#e03030}
+.child{width:50cqw;height:20px;background:#3030e0}
+@container reader (min-width:150px){
+  .child{background:#30a030;height:30px}
+}
+.sizecontainer{box-sizing:border-box;width:120px;height:60px;padding:5px;container-type:size;background:#e09000;margin-top:10px}
+.sizechild{width:20px;height:20px;background:#3030e0}
+@container (min-height:50px){
+  .sizechild{background:#30a030}
+}
+.free{width:20cqw;height:10px;background:#3030e0;margin-top:10px}
+</style>
+<div class="container"><div class="child"></div></div>
+<div class="sizecontainer"><div class="sizechild"></div></div>
+<div class="free"></div>
