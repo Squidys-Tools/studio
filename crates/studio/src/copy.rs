@@ -634,7 +634,7 @@ const STATIC_FRAME_NOTES: &[(&str, StaticNoteRule)] = &[
     ("overscroll-behavior-x", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
     ("overscroll-behavior-y", StaticNoteRule::Always), // Scroll chaining is interaction behavior, not paint.
     ("pointer-events", StaticNoteRule::Always), // Hit testing does not change painted pixels.
-    ("resize", StaticNoteRule::Resize), // Only a visible resize handle can appear in a static frame.
+    ("resize", StaticNoteRule::Resize), // `none` paints no grip; other values only on a resizable box.
     ("scroll-behavior", StaticNoteRule::Always), // Smooth versus instant scrolling is motion outside a still frame.
     ("scroll-padding", StaticNoteRule::Always), // Snap padding only affects scroll positioning, not fixed-frame paint.
     ("scroll-padding-block", StaticNoteRule::Always), // Snap padding only affects scroll positioning, not fixed-frame paint.
@@ -727,22 +727,21 @@ fn resize_cannot_paint(
     selector: Option<&str>,
     value: Option<&str>,
 ) -> bool {
+    // Blitz paints no resize grip, so a dropped `resize: none` renders as Chromium does.
+    if value.is_some_and(|value| value.trim().eq_ignore_ascii_case("none")) {
+        return true;
+    }
     let Some(nodes) = simple_class_nodes(document, selector) else {
         return false;
     };
-    let is_none = value.is_some_and(|value| value.trim().eq_ignore_ascii_case("none"));
     nodes.iter().all(|node_id| {
         let node = &document.tree()[*node_id];
         let Some(element) = node.element_data() else {
             return true;
         };
-        if element.name.local == local_name!("textarea") {
-            return false;
-        }
-        if is_none {
-            return true;
-        }
-        if element.name.local == local_name!("iframe") {
+        if element.name.local == local_name!("textarea")
+            || element.name.local == local_name!("iframe")
+        {
             return false;
         }
         let Some(styles) = node.primary_styles() else {
