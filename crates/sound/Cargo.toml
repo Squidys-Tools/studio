@@ -1,0 +1,12 @@
+[package]
+name = "sound"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+film = { path = "../film" }
+rustfft = "6.4"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
