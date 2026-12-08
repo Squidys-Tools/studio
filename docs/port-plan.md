@@ -7,7 +7,7 @@ The source is `tools/studio/` in the inkling repo: about 32.6k lines of TypeScri
 | `src/film/` (types, timeline, ease) | Film contract: `shotAt(film, t)` returns a `FrameState` | **core**: a deterministic timeline in Rust |
 | `films/inkling.ts`, `*.params.json` | The trailer: shots are TS closures that return state patches | **core**: shots become data, or a small expression form, so agents can edit them |
 | `src/clock/virtualClock.ts` | Patches timers, rAF and Web Animations to fake time | **drop**: CSS variables set per frame replace it |
-| `src/twin/page.ts`, `director.ts`, `pointer.ts` | Hover emulation, synthetic input and image waits on the live app | **drop** the mechanics. The action script moves to **core**, and the pointer becomes a copy layer |
+| `src/twin/page.ts`, `director.ts`, `pointer.ts` | Hover emulation, synthetic input and image waits on the live app | **copy renderer**: `CopyPlayer` declares script state on a copy; the action script is in **core**, and the pointer is a copy layer |
 | `src/twin/frames.ts`, `render/capture.ts`, `electron-capture.cjs` | Frame store and the Electron frame capture | **copy renderer**: `studio render`. The manifest and source-hash cache move to core |
 | `render/render.ts`, `ffmpeg.ts` | Offline render CLI piping raw RGBA to ffmpeg (H.264 CRF 14 or ProRes 4444, BT.709) | **core** command. Keep the ffmpeg arguments; drop the `vflip` |
 | `server/` | Vite routes: film params, twin frames, capture with SSE progress | **command API**: these routes are its first draft |
