@@ -117,7 +117,7 @@ pub fn render(titles: &[TitleState], width: u32, height: u32) -> Option<Raster> 
         height,
     );
     Some(Raster {
-        rgba,
+        rgba: std::sync::Arc::new(rgba),
         width,
         height,
         layout_ms: 0,

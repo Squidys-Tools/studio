@@ -8,7 +8,7 @@ The source is `tools/studio/` in the inkling repo: about 32.6k lines of TypeScri
 | `films/inkling.ts`, `*.params.json` | The trailer: shots are TS closures that return state patches | **core**: shots become data, or a small expression form, so agents can edit them |
 | `src/clock/virtualClock.ts` | Patches timers, rAF and Web Animations to fake time | **drop**: CSS variables set per frame replace it |
 | `src/twin/page.ts`, `director.ts`, `pointer.ts` | Hover emulation, synthetic input and image waits on the live app | **copy renderer**: `CopyPlayer` declares script state on a copy; the action script is in **core**, and the pointer is a copy layer |
-| `src/twin/frames.ts`, `render/capture.ts`, `electron-capture.cjs` | Frame store and the Electron frame capture | **copy renderer**: `studio render`. The manifest and source-hash cache move to core |
+| `src/twin/frames.ts`, `render/capture.ts`, `electron-capture.cjs` | Frame store and the Electron frame capture | **ported** as `CopyPlayer` feeding `studio render`; still to do: the manifest and source-hash frame cache |
 | `render/render.ts`, `ffmpeg.ts` | Offline render CLI piping raw RGBA to ffmpeg (H.264 CRF 14 or ProRes 4444, BT.709) | **ported**: `studio render`; ffmpeg arguments match, without the WebGL `vflip` |
 | `server/` | Vite routes: film params, twin frames, capture with SSE progress | **command API**: these routes are its first draft |
 | `src/stage/` | 3D set: window slab, surface, key light, physical 36 mm lens | **ported**: `crates/stage` HLSL scene pass and Rust lens/geometry |

@@ -1,13 +1,15 @@
 //! `studio render`: offline film rendering through the D3D11 stage and ffmpeg.
 
-use film::{Anchors, Film, FPS, state_at};
+use film::{Anchors, Film, FPS, script_at, state_at};
 use stage::{Options, Pass, Stage, StageState};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use crate::play::CopyPlayer;
 use crate::raster::{Raster, write_png};
 
 pub struct RenderArgs {
@@ -122,30 +124,48 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
 }
 
 
-/// The twin seam for the parallel per-frame copy work. A source can rerender a copy from
-/// the film frame and bump `generation`; `studio render` uploads only when it changes.
-pub struct TwinFrame<'a> {
-    pub rgba: &'a [u8],
-    pub width: u32,
-    pub height: u32,
-    pub generation: u64,
+/// What the window shows: nothing (the dead-glass placeholder), a still image, or a copy
+/// played at each frame's film time.
+enum Twin {
+    None,
+    Still(Raster),
+    Copy(Box<CopyPlayer>),
 }
 
-pub trait TwinSource {
-    fn twin_for(&mut self, frame: &film::Frame) -> Result<Option<TwinFrame<'_>>, String>;
-}
+impl Twin {
+    fn load(path: Option<&Path>) -> Result<Self, String> {
+        let Some(path) = path else { return Ok(Twin::None) };
+        if path.extension().and_then(|e| e.to_str()) == Some("png") {
+            let img = image::open(path).map_err(|e| format!("read twin png: {e}"))?.to_rgba8();
+            let (width, height) = (img.width(), img.height());
+            return Ok(Twin::Still(Raster { rgba: Arc::new(img.into_raw()), width, height, layout_ms: 0 }));
+        }
+        Ok(Twin::Copy(Box::new(CopyPlayer::load(path, TWIN_WIDTH, TWIN_HEIGHT, TWIN_SCALE))))
+    }
 
-struct StaticTwin {
-    rgba: Vec<u8>,
-    width: u32,
-    height: u32,
-}
+    /// The anchors film expressions read: the copy's, as last laid out.
+    fn anchors(&self) -> Anchors {
+        match self {
+            Twin::Copy(player) => player.anchors(),
+            _ => Anchors::default(),
+        }
+    }
 
-impl TwinSource for StaticTwin {
-    fn twin_for(&mut self, _frame: &film::Frame) -> Result<Option<TwinFrame<'_>>, String> {
-        Ok(Some(TwinFrame { rgba: &self.rgba, width: self.width, height: self.height, generation: 0 }))
+    fn frame(&mut self, film: &Film, frame: &film::Frame, params: &BTreeMap<String, f64>) -> Result<Option<Raster>, String> {
+        match self {
+            Twin::None => Ok(None),
+            Twin::Still(raster) => Ok(Some(raster.clone())),
+            Twin::Copy(player) => {
+                let script = script_at(film, frame.t, params, &player.anchors()).map_err(|e| e.to_string())?;
+                Ok(Some(player.frame(frame, &script)))
+            }
+        }
     }
 }
+
+const TWIN_WIDTH: u32 = 1440;
+const TWIN_HEIGHT: u32 = 900;
+const TWIN_SCALE: f32 = 2.0;
 
 pub fn run(args: &[String]) {
     if let Err(error) = run_result(args) {
@@ -163,22 +183,7 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let (width, height) = args.size;
     let mut stage = Stage::new(width, height, Options { taps: args.taps, msaa: 4, warp: args.warp }).map_err(|e| e.to_string())?;
 
-    let mut anchors = Anchors::default();
-    let mut twin_source: Option<StaticTwin> = None;
-    if let Some(twin) = &args.twin {
-        if twin.extension().and_then(|e| e.to_str()) == Some("png") {
-            let img = image::open(twin).map_err(|e| format!("read twin png: {e}"))?.to_rgba8();
-            let (width, height) = (img.width(), img.height());
-            twin_source = Some(StaticTwin { rgba: img.into_raw(), width, height });
-        } else {
-            let copy = crate::copy::render(twin, 1440, 900, 2.0);
-            anchors = Anchors {
-                boxes: copy.anchors.iter().map(|a| (a.name.clone(), a.border_box.map(|v| v / 2.0))).collect(),
-                lenient: false,
-            };
-            twin_source = Some(StaticTwin { rgba: copy.color.rgba, width: copy.color.width, height: copy.color.height });
-        }
-    }
+    let mut twin = Twin::load(args.twin.as_deref())?;
 
     let (first, frames) = if let Some(at) = args.at {
         if at < 0.0 { return Err("--at must not be negative".into()); }
@@ -191,18 +196,21 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let single_png = ext == "png";
     let video = ext == "mp4" || ext == "mov";
     if single_png && args.at.is_none() { return Err("a .png output needs --at".into()); }
+    if ext == "mp4" && (width % 2 == 1 || height % 2 == 1) {
+        return Err(format!("H.264 needs an even width and height, not {width}x{height}"));
+    }
 
-    let mut twin_generation = None;
+    let mut uploaded: Option<Arc<Vec<u8>>> = None;
     let mut titles_key = None;
     let mut render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
         let t = frame_index as f64 / FPS as f64;
-        let frame = state_at(&film, t, &params, &anchors).map_err(|e| e.to_string())?;
-        if let Some(source) = twin_source.as_mut()
-            && let Some(twin) = source.twin_for(&frame)?
-            && twin_generation != Some(twin.generation)
+        let frame = state_at(&film, t, &params, &twin.anchors()).map_err(|e| e.to_string())?;
+        // The player hands back the same buffer while the copy is unchanged; upload only new ones.
+        if let Some(raster) = twin.frame(&film, &frame, &params)?
+            && !uploaded.as_ref().is_some_and(|last| Arc::ptr_eq(last, &raster.rgba))
         {
-            stage.set_twin(twin.rgba, twin.width, twin.height).map_err(|e| e.to_string())?;
-            twin_generation = Some(twin.generation);
+            stage.set_twin(&raster.rgba, raster.width, raster.height).map_err(|e| e.to_string())?;
+            uploaded = Some(raster.rgba);
         }
         let key = crate::titles::key(&frame.titles, width, height);
         if titles_key.as_ref() != Some(&key) {
@@ -237,7 +245,7 @@ fn run_result(args: &[String]) -> Result<(), String> {
         for index in 0..frames {
             let pixels = render_one(&mut stage, first + index)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
-            write_png(&Raster { rgba: pixels, width, height, layout_ms: 0 }, &path);
+            write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
             written += 1;
             eprint!("\rrender frame {}/{}", index + 1, frames);
         }
