@@ -1690,6 +1690,40 @@ pub fn run(args: &[String]) {
         run_check(&args[1..]);
         return;
     }
+    if args.len() == 11 && args[5] == "--film" && args[7] == "--frames" && args[9] == "--fps" {
+        let start = Instant::now();
+        let input = Path::new(&args[0]);
+        let width = args[2].parse().expect("width");
+        let height = args[3].parse().expect("height");
+        let scale = args[4].parse().expect("scale");
+        let count: u32 = args[8].parse().expect("frame count");
+        let fps: f64 = args[10].parse().expect("frames per second");
+        let film_text = std::fs::read_to_string(&args[6]).expect("read film");
+        let film = film::Film::from_json(&film_text).expect("load film");
+        let mut player = crate::play::CopyPlayer::load(input, width, height, scale);
+        let anchors = player.anchors();
+        let params = film
+            .resolve_params(&std::collections::BTreeMap::new())
+            .expect("film params");
+        let out = Path::new(&args[1]);
+        create_dir_all(out).expect("create frame output directory");
+        for index in 0..count {
+            let at = f64::from(index) / fps;
+            let frame = film::state_at(&film, at, &params, &anchors).expect("film frame");
+            let script = film::script_at(&film, at, &params, &anchors).expect("film script");
+            let raster = player.frame(&frame, &script);
+            write_png(&raster, &out.join(format!("{index:05}.png")));
+        }
+        println!(
+            "{{\"frames\":{},\"totalMs\":{},\"paints\":{},\"width\":{},\"height\":{}}}",
+            count,
+            start.elapsed().as_millis(),
+            player.profile.paints,
+            width,
+            height
+        );
+        return;
+    }
     if args.len() != 5 && args.len() != 9 {
         eprintln!(
             "usage: studio copy <in.html> <out-dir> <width> <height> <scale> [--film <film.json> --at <t>]"
