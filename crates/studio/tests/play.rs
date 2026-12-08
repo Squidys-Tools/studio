@@ -308,3 +308,27 @@ fn inkling_copy_follows_the_trailer_script() {
         state["anchor-class:hero-card"]
     );
 }
+
+#[test]
+fn inkling_mascot_sprites_follow_their_visible_clock() {
+    let (player, _film, _params) = inkling_player();
+    let mascot = |t: f64| player.debug_sprite_index("ink-blot", t).unwrap();
+    assert!(mascot(0.0) != mascot(1.0), "mascot wakes on the opening macro shot");
+    assert!(mascot(1.0) != mascot(2.0), "mascot keeps moving through the opening wake");
+    assert_eq!(
+        mascot(6.0),
+        mascot(10.0),
+        "the real sidebar mascot is asleep while no live canvas is visible"
+    );
+    assert!(
+        mascot(15.0) != mascot(20.0),
+        "the live search eyes wake the shared mascot clock"
+    );
+
+    let eyes = |t: f64| player.debug_sprite_index("search-eyes", t).unwrap();
+    assert_eq!(eyes(0.0), eyes(14.0), "eyes have no visible rest animation before search opens");
+    assert!(
+        eyes(15.0) != eyes(16.5),
+        "eyes move once the search field is visible and typing has begun"
+    );
+}

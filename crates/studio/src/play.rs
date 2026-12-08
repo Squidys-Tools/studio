@@ -151,6 +151,7 @@ struct SpriteSheet {
     frames: Vec<SpriteFrame>,
     fps: f64,
     phase: f64,
+    map: Option<Vec<usize>>,
 }
 
 fn premultiply(rgba: &mut [u8]) {
@@ -186,6 +187,19 @@ fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<
             .attr(LocalName::from("data-sprite-phase"))
             .and_then(|v| v.parse::<f64>().ok())
             .unwrap_or(0.0);
+        let map = data.attr(LocalName::from("data-sprite-map")).map(|value| {
+            value
+                .split(',')
+                .map(|part| {
+                    part.trim()
+                        .parse::<usize>()
+                        .unwrap_or_else(|_| panic!("sprite sheet {anchor:?} has a non-numeric data-sprite-map entry"))
+                })
+                .collect::<Vec<_>>()
+        });
+        if let Some(map) = &map {
+            assert!(!map.is_empty(), "sprite sheet {anchor:?} has an empty data-sprite-map");
+        }
         let path = input.parent().unwrap_or(Path::new(".")).join(sheet_path);
         let image = image::open(&path)
             .unwrap_or_else(|e| panic!("read sprite sheet {}: {e}", path.display()))
@@ -208,7 +222,13 @@ fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<
             premultiply(&mut rgba);
             frames.push(SpriteFrame { width: cell_w, height: cell_h, rgba });
         }
-        out.push((node, SpriteSheet { anchor, frames, fps, phase }));
+        if let Some(map) = &map {
+            assert!(
+                map.iter().all(|&index| index < frames.len()),
+                "sprite sheet {anchor:?} map references a frame outside the sheet"
+            );
+        }
+        out.push((node, SpriteSheet { anchor, frames, fps, phase, map }));
     }
     out
 }
@@ -486,7 +506,18 @@ impl CopyPlayer {
 
     fn sprite_index(sheet: &SpriteSheet, twin_time: f64) -> usize {
         let index = ((twin_time + sheet.phase) * sheet.fps).floor().max(0.0) as usize;
+        if let Some(map) = &sheet.map {
+            return map[index.min(map.len() - 1)];
+        }
         index.min(sheet.frames.len() - 1)
+    }
+
+    /// Frame index playback would use at a copy time; exposed for copy behavior tests.
+    pub fn debug_sprite_index(&self, anchor: &str, twin_time: f64) -> Option<usize> {
+        self.sprites
+            .iter()
+            .find(|sheet| sheet.anchor == anchor)
+            .map(|sheet| Self::sprite_index(sheet, twin_time))
     }
 
     fn overlay_key(&self, frame: &film::Frame, script: &film::ScriptState, base: &Raster) -> u64 {
