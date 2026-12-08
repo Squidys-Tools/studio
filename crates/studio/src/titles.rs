@@ -1,0 +1,103 @@
+//! HTML title cards for the stage. Titles are premultiplied RGBA at output size, with
+//! each baseline placed at the slot fractions used by the original Canvas2D renderer.
+
+use anyrender::render_to_buffer;
+use anyrender_vello_cpu::VelloCpuImageRenderer;
+use blitz_paint::paint_scene;
+use film::eval::TitleState;
+use std::path::{Path, PathBuf};
+
+use crate::raster::{Raster, load_document};
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn style(style: &str, height: u32) -> (f64, f64, &'static str, u32, &'static str) {
+    let h = height as f64;
+    match style {
+        "headline" => (0.48 * h, 0.05 * h, "DM Sans", 600, "#f6f0e7"),
+        "url" => (0.56 * h, 0.032 * h, "DM Mono", 500, "#f0643c"),
+        _ => (0.64 * h, 0.028 * h, "DM Sans", 500, "#e5ddd2"),
+    }
+}
+
+fn fonts_css() -> String {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fonts");
+    let url = |name: &str| {
+        url::Url::from_file_path(root.join(name)).unwrap().to_string()
+    };
+    format!(
+        "@font-face{{font-family:'DM Sans';src:url('{}') format('truetype');font-weight:100 900}}\
+         @font-face{{font-family:'DM Mono';src:url('{}') format('woff2');font-weight:500}}",
+        url("dm-sans.ttf"),
+        url("dm-mono-500.woff2")
+    )
+}
+
+pub fn html(titles: &[TitleState], width: u32, height: u32) -> String {
+    let mut groups: Vec<(&str, Vec<&TitleState>)> = Vec::new();
+    for title in titles {
+        if let Some((_, lines)) = groups.iter_mut().find(|(s, _)| *s == title.style) {
+            lines.push(title);
+        } else {
+            groups.push((&title.style, vec![title]));
+        }
+    }
+    let mut body = String::new();
+    for (name, lines) in groups {
+        let (slot, px, family, weight, color) = style(name, height);
+        let count = lines.len();
+        for (index, title) in lines.iter().enumerate() {
+            // Extra lines of one style stack upward at 1.3em. Each line is preceded by an
+            // empty inline-block strut: its baseline is its bottom edge, so the text baseline
+            // lands exactly at the requested y.
+            let baseline = slot - (count - 1 - index) as f64 * 1.3 * px;
+            body.push_str(&format!(
+                "<div style='position:absolute;inset:0;text-align:center'>\
+                 <span style='display:inline-block;width:0;height:{baseline:.3}px;vertical-align:baseline'></span>\
+                 <span style='display:inline-block;max-width:{maxw:.1}px;font:{weight} {px:.3}px {family};line-height:1.3;color:{color};opacity:{opacity:.4};white-space:pre-wrap'>{text}</span>\
+                 </div>",
+                maxw = width as f64 * 0.86,
+                opacity = title.opacity,
+                text = escape(&title.text),
+            ));
+        }
+    }
+    format!(
+        "<!doctype html><html><head><meta charset='utf-8'><style>{}html,body{{margin:0;width:{}px;height:{}px;overflow:hidden;background:transparent}}</style></head><body>{}</body></html>",
+        fonts_css(),
+        width,
+        height,
+        body
+    )
+}
+
+/// Render titles at output size on a transparent background. Empty input returns `None`,
+/// letting the stage keep its cleared titles texture.
+pub fn render(titles: &[TitleState], width: u32, height: u32, scratch: &Path) -> Option<Raster> {
+    if titles.is_empty() {
+        return None;
+    }
+    std::fs::create_dir_all(scratch).ok()?;
+    let path = scratch.join(format!("titles-{}-{}.html", std::process::id(), width));
+    std::fs::write(&path, html(titles, width, height)).ok()?;
+    let mut document = load_document(&path, width, height, 1.0).document;
+    let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
+        |scene| {
+            paint_scene(scene, document.as_mut(), 1.0, width, height, 0, 0);
+        },
+        width,
+        height,
+    );
+    let _ = std::fs::remove_file(&path);
+    Some(Raster {
+        rgba,
+        width,
+        height,
+        layout_ms: 0,
+    })
+}

@@ -1,0 +1,209 @@
+//! `studio render`: offline film rendering through the D3D11 stage and ffmpeg.
+
+use film::{Anchors, Film, FPS, state_at};
+use stage::{Options, Pass, Stage, StageState};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+use crate::raster::{Raster, write_png};
+
+pub struct RenderArgs {
+    pub film: PathBuf,
+    pub out: PathBuf,
+    pub from: f64,
+    pub to: Option<f64>,
+    pub at: Option<f64>,
+    pub size: (u32, u32),
+    pub twin: Option<PathBuf>,
+    pub audio: Option<PathBuf>,
+    pub taps: usize,
+    pub warp: bool,
+    pub pass: Pass,
+    pub params: BTreeMap<String, f64>,
+}
+
+pub struct EncodePlan {
+    pub width: u32,
+    pub height: u32,
+    pub from: f64,
+    pub seconds: f64,
+    pub prores: bool,
+    pub wav_path: Option<String>,
+    pub out_path: String,
+}
+
+pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".into(), "-loglevel".into(), "error".into(), "-y".into(),
+        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
+        "-s".into(), format!("{}x{}", plan.width, plan.height),
+        "-r".into(), FPS.to_string(), "-i".into(), "pipe:0".into(),
+    ];
+    if let Some(wav) = &plan.wav_path {
+        if plan.from > 0.0 { args.extend(["-ss".into(), plan.from.to_string()]); }
+        args.extend(["-i".into(), wav.clone(), "-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
+    } else {
+        args.extend(["-map".into(), "0:v:0".into()]);
+    }
+    // D3D readback is already top-row-first, so unlike WebGL this chain has no vflip.
+    args.extend(["-vf".into(), "scale=out_color_matrix=bt709".into()]);
+    if plan.prores {
+        args.extend([
+            "-c:v".into(), "prores_ks".into(), "-profile:v".into(), "4".into(),
+            "-pix_fmt".into(), "yuv444p10le".into(), "-bsf:v".into(),
+            "prores_metadata=color_primaries=bt709:color_trc=bt709:colorspace=bt709".into(),
+        ]);
+        if plan.wav_path.is_some() { args.extend(["-c:a".into(), "pcm_s24le".into()]); }
+    } else {
+        args.extend([
+            "-c:v".into(), "libx264".into(), "-preset".into(), "slow".into(), "-crf".into(), "14".into(),
+            "-pix_fmt".into(), "yuv420p".into(), "-profile:v".into(), "high".into(), "-bsf:v".into(),
+            "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1".into(),
+        ]);
+        if plan.wav_path.is_some() { args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "320k".into()]); }
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
+    args.extend(["-t".into(), plan.seconds.to_string(), plan.out_path.clone()]);
+    args
+}
+
+pub fn frame_range(from: f64, to: Option<f64>, duration: f64) -> Result<(u64, u64), String> {
+    if from < 0.0 { return Err("--from must not be negative".into()); }
+    let to = to.unwrap_or(duration);
+    if to <= from { return Err(format!("--to must be after --from (got {from}s to {to}s)")); }
+    let first = (from * FPS as f64).round() as u64;
+    let end = ((to * FPS as f64).round() as u64).min((duration * FPS as f64).round() as u64);
+    if end <= first { return Err("nothing to render: the range is outside or empty within the film".into()); }
+    Ok((first, end - first))
+}
+
+pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
+    if args.len() < 2 { return Err("missing film or output".into()); }
+    let mut out = RenderArgs {
+        film: args[0].clone().into(), out: args[1].clone().into(), from: 0.0, to: None, at: None,
+        size: (3840, 2160), twin: None, audio: None, taps: stage::math::TAPS_FULL,
+        warp: false, pass: Pass::Final, params: BTreeMap::new(),
+    };
+    let mut i = 2;
+    while i < args.len() {
+        let flag = args[i].as_str();
+        i += 1;
+        let mut value = |name| -> Result<String, String> {
+            let v = args.get(i).cloned().ok_or_else(|| format!("{name} needs a value"))?;
+            i += 1;
+            Ok(v)
+        };
+        match flag {
+            "--from" => out.from = value(flag)?.parse().map_err(|_| "--from must be a number")?,
+            "--to" => out.to = Some(value(flag)?.parse().map_err(|_| "--to must be a number")?),
+            "--at" => out.at = Some(value(flag)?.parse().map_err(|_| "--at must be a number")?),
+            "--size" => {
+                let v = value(flag)?;
+                let (w, h) = v.split_once(['x', 'X']).ok_or("--size must be WxH")?;
+                out.size = (w.parse().map_err(|_| "bad width")?, h.parse().map_err(|_| "bad height")?);
+            }
+            "--twin" => out.twin = Some(value(flag)?.into()),
+            "--audio" => out.audio = Some(value(flag)?.into()),
+            "--taps" => out.taps = value(flag)?.parse().map_err(|_| "--taps must be a number")?,
+            "--warp" => out.warp = true,
+            "--pass" => out.pass = Pass::parse(&value(flag)?).ok_or("unknown --pass")?,
+            "--param" => {
+                let v = value(flag)?;
+                let (k, n) = v.split_once('=').ok_or("--param must be k=v")?;
+                out.params.insert(k.into(), n.parse().map_err(|_| "--param value must be a number")?);
+            }
+            other => return Err(format!("unknown flag: {other}")),
+        }
+    }
+    Ok(out)
+}
+
+pub fn run(args: &[String]) {
+    if let Err(error) = run_result(args) {
+        eprintln!("render: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run_result(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 { return Err("usage: studio render <film.json> <out> [options]".into()); }
+    let args = parse_args(args)?;
+    let source = std::fs::read_to_string(&args.film).map_err(|e| format!("read {}: {e}", args.film.display()))?;
+    let film = Film::from_json(&source).map_err(|e| e.to_string())?;
+    let params = film.resolve_params(&args.params).map_err(|e| e.to_string())?;
+    let (width, height) = args.size;
+    let mut stage = Stage::new(width, height, Options { taps: args.taps, msaa: 4, warp: args.warp }).map_err(|e| e.to_string())?;
+
+    let mut anchors = Anchors::default();
+    if let Some(twin) = &args.twin {
+        if twin.extension().and_then(|e| e.to_str()) == Some("png") {
+            let img = image::open(twin).map_err(|e| format!("read twin png: {e}"))?.to_rgba8();
+            stage.set_twin(&img, img.width(), img.height()).map_err(|e| e.to_string())?;
+        } else {
+            let copy = crate::copy::render(twin, 1440, 900, 2.0);
+            stage.set_twin(&copy.color.rgba, copy.color.width, copy.color.height).map_err(|e| e.to_string())?;
+            anchors = Anchors {
+                boxes: copy.anchors.iter().map(|a| (a.name.clone(), a.border_box.map(|v| v / 2.0))).collect(),
+                lenient: false,
+            };
+        }
+    }
+
+    let (first, frames) = if let Some(at) = args.at {
+        if at < 0.0 { return Err("--at must not be negative".into()); }
+        ((at * FPS as f64).round() as u64, 1)
+    } else {
+        frame_range(args.from, args.to, film.duration)?
+    };
+    let start = Instant::now();
+    let scratch = Path::new(".scratch/stage");
+    let ext = args.out.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let single_png = ext == "png";
+    let video = ext == "mp4" || ext == "mov";
+    if single_png && args.at.is_none() { return Err("a .png output needs --at".into()); }
+
+    let render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
+        let t = frame_index as f64 / FPS as f64;
+        let frame = state_at(&film, t, &params, &anchors).map_err(|e| e.to_string())?;
+        // This buffer handoff is the seam for the parallel per-frame copy/twin work.
+        let titles = crate::titles::render(&frame.titles, width, height, scratch);
+        stage.set_titles(titles.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
+        stage.render_pass(&StageState::from(&frame), args.pass).map_err(|e| e.to_string())
+    };
+
+    let mut written = 0u64;
+    if video {
+        let plan = EncodePlan {
+            width, height, from: args.from, seconds: frames as f64 / FPS as f64, prores: ext == "mov",
+            wav_path: args.audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            out_path: args.out.to_string_lossy().into_owned(),
+        };
+        let mut child = Command::new("ffmpeg").args(ffmpeg_args(&plan)).stdin(Stdio::piped()).spawn()
+            .map_err(|e| format!("spawn ffmpeg on PATH: {e}"))?;
+        let mut stdin = child.stdin.take().ok_or("ffmpeg stdin")?;
+        for index in 0..frames {
+            stdin.write_all(&render_one(&mut stage, first + index)?).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
+            written += 1;
+            eprint!("\rrender frame {}/{}", index + 1, frames);
+        }
+        drop(stdin);
+        eprintln!();
+        let status = child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
+        if !status.success() { return Err(format!("ffmpeg exited with {status}")); }
+    } else {
+        if !single_png { std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?; }
+        for index in 0..frames {
+            let pixels = render_one(&mut stage, first + index)?;
+            let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
+            write_png(&Raster { rgba: pixels, width, height, layout_ms: 0 }, &path);
+            written += 1;
+            eprint!("\rrender frame {}/{}", index + 1, frames);
+        }
+        eprintln!();
+    }
+    println!("rendered {written} frame{} in {:.1}s to {}", if written == 1 { "" } else { "s" }, start.elapsed().as_secs_f64(), args.out.display());
+    Ok(())
+}
