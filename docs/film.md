@@ -19,6 +19,13 @@ A film is JSON. Every value is a number, an expression string, or `[x, y]`. Keys
 
 A `move` lerps every field either pose sets by `k`, so one ease drives camera, light and blur together. `set` overrides any field for the shot.
 
+
+## Script state
+
+`script_at(film, t, params, anchors)` is declarative: it returns everything the copy shows at `t`, independent of how playback reached that time. Pointer moves chain from the position the previous move had reached, eased with `inOutCubic`; typing starts with its first character at the action's `at` and adds characters at `cps`; scroll offsets accumulate per target.
+
+The state also carries discrete-action data for the copy player: `fired_actions` maps every fired action `id` to its resolved start time (continuous actions count from their start), `clicks` carries each fired click target and time for the 120 ms press window, and `route` is the latest `navigate` hash. How these become classes, variables and attributes on a copy is specified in `docs/copy-format.md`.
+
 ## Expressions
 
 `+ - * /`, parentheses, and:

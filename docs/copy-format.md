@@ -36,7 +36,23 @@ Compositing `base`, then every `anchor/*` in paint order, gives back `color`. Th
 - `text.png`, an 8-bit grayscale PNG
 - `boxes.json`, with `anchors` (`id`, `borderBox`, `clip`) and the `regions` array accepted by `studio twin diff --regions`
 
-The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, anchor pixels outside the subtree are zero, and an ancestor's opacity multiplies both color and alpha inside it. The CLI does not yet apply states or vars; those belong to the film core that calls this renderer.
+The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, anchor pixels outside the subtree are zero, and an ancestor's opacity multiplies both color and alpha inside it.
+
+`studio copy <in.html> <out-dir> <width> <height> <scale> --film <film.json> --at <t>` writes the same outputs with the film script applied at that time. The film's anchors come from the copy itself, so `@name` in the film and the rendered `boxes.json` agree.
+
+## What a film sets
+
+Copies have no scripts. `CopyPlayer` (in `crates/studio/src/play.rs`) keeps one parsed copy, declares the film state in its DOM, resolves style and layout incrementally, and repaints it. It caches by the copy state actually applied: camera-only film motion reuses the previous raster, while pointer, copy time, fired-action, typing, scroll and route changes do not.
+
+Per frame the player sets:
+
+- **Time:** `--t` on the root element is the frame's `twinTime` in seconds. For every fired action with `id="save"`, `--since-save` is the seconds since it fired. Copy CSS can use these in `calc()` or `clamp()`. The player sets only the time vars the copy reads with `var()` (in its HTML or local stylesheets), so a copy that never reads `--t` is not repainted just because time passed.
+- **Actions:** every fired action with `id="save"` puts `did-save` on the root element, so `.did-save .toast` can appear. `key` and `capture` have no other built-in meaning. The latest `navigate` puts its hash in `data-route` on the root.
+- **Pointer:** the macOS arrow is injected as the top-most element, with `data-anchor="pointer"`, so it is also an ordinary compositable layer. Its hotspot is the arrow tip. The element hit under the pointer and its ancestors get `.is-hover`; during the 120 ms press after a click, the chain hit at the click target gets `.is-active`.
+- **Typing:** an `input` or `textarea` target receives the typed prefix as its value. Any other element receives it as text content. The target gets `.is-focused` and `--caret`, the number of characters typed.
+- **Scroll:** a scroll target's real Blitz scroll offset is set, rather than a transform, so overflow clipping, sticky positioning and scrollbars see browser-like state.
+
+Targets may be `@anchor` names or CSS selectors. Anchor names resolve against the copy's live `data-anchor` elements and selector targets through Blitz's selector engine.
 
 ### Validation
 

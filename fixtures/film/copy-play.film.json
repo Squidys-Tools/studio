@@ -1,0 +1,43 @@
+{
+  "id": "copy-play",
+  "title": "Copy playback fixture",
+  "duration": 6,
+  "base": {
+    "camera.focalLength": 50,
+    "camera.distance": 1000,
+    "camera.elevation": 50,
+    "camera.azimuth": 0,
+    "camera.roll": 0,
+    "camera.target": [150, 120],
+    "dof.focusDistance": 900,
+    "dof.blur": 0,
+    "light.centre": [150, 120],
+    "light.sigma": 500,
+    "light.edge": 0.8,
+    "light.peak": 1,
+    "grade.exposure": 1,
+    "grade.bloom": 0,
+    "grade.shoulder": 1,
+    "grade.vignette": 0,
+    "grade.grain": 0,
+    "grade.fade": 0,
+    "window.subpixel": 1,
+    "window.glassSheen": 0,
+    "window.lift": 0,
+    "twinTime": "t"
+  },
+  "shots": [
+    { "id": "still", "start": 0 }
+  ],
+  "script": {
+    "pointer": [10, 10],
+    "actions": [
+      { "at": 0.2, "do": "pointer", "to": "@button", "duration": 0.4 },
+      { "at": 0.8, "do": "click", "target": "@button" },
+      { "at": 1.2, "do": "type", "target": "@field", "text": "hello", "cps": 10 },
+      { "at": 2.4, "do": "scroll", "target": "@list", "by": 48, "duration": 0.6 },
+      { "id": "save", "at": 3.4, "do": "key", "key": "Enter" },
+      { "at": 4.4, "do": "navigate", "hash": "done" }
+    ]
+  }
+}

@@ -1,19 +1,20 @@
 //! `studio raster <in.html> <out.png> <width> <height> <scale>`: renders the viewport of a
 //! static HTML copy with Blitz on the CPU.
 
-use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
+use anyrender::{render_to_buffer, AntiAliasing, PaintScene as _};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{DocumentConfig, util::Color};
+use blitz_dom::{util::Color, DocumentConfig};
 use blitz_html::HtmlDocument;
 use blitz_net::Provider;
 use blitz_paint::paint_scene;
 use blitz_traits::shell::{ColorScheme, Viewport};
-use peniko::Fill;
 use peniko::kurbo::Rect;
+use peniko::Fill;
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc, time::Instant};
 
+#[derive(Clone)]
 pub struct Raster {
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
     pub width: u32,
     pub height: u32,
     pub layout_ms: u128,
@@ -102,7 +103,7 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
         ph,
     );
     Raster {
-        rgba,
+        rgba: Arc::new(rgba),
         width: pw,
         height: ph,
         layout_ms,
@@ -115,7 +116,9 @@ pub fn write_png(raster: &Raster, out: &Path) {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().expect("png header");
-    writer.write_image_data(&raster.rgba).expect("png data");
+    writer
+        .write_image_data(raster.rgba.as_slice())
+        .expect("png data");
     writer.finish().expect("png finish");
 }
 

@@ -673,14 +673,29 @@ pub fn timings(film: &Film, params: &BTreeMap<String, f64>, anchors: &Anchors) -
     Ok((cues, actions))
 }
 
+/// A click that has fired, with the target as written (`@anchor` or selector).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ClickState {
+    pub target: String,
+    pub at: f64,
+}
+
 /// What the copy shows at `t` because of the script: pointer, typed text, scroll offsets,
-/// and the discrete actions that have fired.
+/// the discrete actions that have fired, and the times at which every id'd action fired.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct ScriptState {
     pub pointer: Option<[f64; 2]>,
     pub typed: BTreeMap<String, String>,
     pub scroll: BTreeMap<String, f64>,
+    /// Human-readable instant events (`click save`, `key Enter`, ...), in time order.
     pub fired: Vec<String>,
+    /// Id'd actions that have fired, id to its resolved time. Continuous actions are here
+    /// from their start, while they are still moving or typing.
+    pub fired_actions: BTreeMap<String, f64>,
+    /// Clicks that have fired. The copy player uses these for the press window.
+    pub clicks: Vec<ClickState>,
+    /// The latest navigated hash, without `#` unless the film wrote it with one.
+    pub route: Option<String>,
 }
 
 pub fn script_at(
@@ -751,6 +766,11 @@ pub fn script_at(
     }
     for (at, _, action) in &timed {
         let elapsed = t - at;
+        if elapsed >= 0.0
+            && let Some(id) = &action.id
+        {
+            state.fired_actions.insert(id.clone(), *at);
+        }
         match &action.kind {
             ActionKind::Type { target, text, cps } => {
                 let due = if elapsed < 0.0 || *cps <= 0.0 {
@@ -774,14 +794,19 @@ pub fn script_at(
                 *state.scroll.entry(target.clone()).or_default() += by * eased(elapsed, *duration);
             }
             ActionKind::Click { target } if elapsed >= 0.0 => {
-                state.fired.push(format!("click {target}"))
+                state.fired.push(format!("click {target}"));
+                state.clicks.push(ClickState {
+                    target: target.clone(),
+                    at: *at,
+                });
             }
             ActionKind::Key { key } if elapsed >= 0.0 => state.fired.push(format!("key {key}")),
             ActionKind::Capture { url, .. } if elapsed >= 0.0 => {
                 state.fired.push(format!("capture {url}"))
             }
             ActionKind::Navigate { hash } if elapsed >= 0.0 => {
-                state.fired.push(format!("navigate {hash}"))
+                state.fired.push(format!("navigate {hash}"));
+                state.route = Some(hash.clone());
             }
             _ => {}
         }
