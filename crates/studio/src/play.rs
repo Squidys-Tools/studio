@@ -4,7 +4,7 @@
 //! time in the DOM and lets ordinary copy CSS do the rest. It mutates the same
 //! document for every frame and only repaints when that applied state changed.
 
-use blitz_dom::{ns, qual_name, Attribute, LocalName, NodeId, QualName, ScrollBehavior};
+use blitz_dom::{local_name, ns, qual_name, Attribute, LocalName, NodeId, QualName, ScrollBehavior};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -314,6 +314,32 @@ impl CopyPlayer {
         };
     }
 
+    /// DOM state used by integration tests to verify that film playback reached the copy.
+    #[doc(hidden)]
+    pub fn debug_state(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let root_node = &self.document.tree()[self.root];
+        out.insert(
+            "root-class".into(),
+            root_node.attr(LocalName::from("class")).unwrap_or("").to_string(),
+        );
+        if let Some(route) = root_node.attr(LocalName::from("data-route")) {
+            out.insert("route".into(), route.to_string());
+        }
+        for (target, value) in &self.typed_values {
+            out.insert(format!("typed:{target}"), value.clone());
+        }
+        for (_id, node) in self.document.tree().iter() {
+            if let Some(anchor) = node.attr(LocalName::from("data-anchor")) {
+                out.insert(
+                    format!("anchor-class:{anchor}"),
+                    node.attr(LocalName::from("class")).unwrap_or("").to_string(),
+                );
+            }
+        }
+        out
+    }
+
     fn target_node(&mut self, target: &str) -> NodeId {
         let found = if let Some(anchor) = target.strip_prefix('@') {
             scan_anchor(&self.document, anchor)
@@ -419,18 +445,24 @@ impl CopyPlayer {
             return (*node, baseline.input, baseline.original.clone());
         }
         let node = self.target_node(target);
-        let input = self.document.tree()[node]
-            .element_data()
-            .and_then(|el| el.text_input_data())
-            .is_some();
+        let element = self.document.tree()[node].element_data();
+        // Layout only constructs an input editor after the control becomes visible. A
+        // copy may legitimately hide its typed target until a click, so input-ness has
+        // to come from the markup rather than from whether that editor exists yet.
+        let input = element.is_some_and(|el| {
+            el.name.local == local_name!("textarea")
+                || (el.name.local == local_name!("input")
+                    && matches!(
+                        el.attr(local_name!("type")),
+                        None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
+                    ))
+        });
         let original = if input {
-            self.document.tree()[node]
-                .element_data()
+            element
                 .and_then(|el| el.text_input_data())
-                .unwrap()
-                .editor
-                .text()
-                .to_string()
+                .map(|data| data.editor.text().to_string())
+                .or_else(|| element.and_then(|el| el.attr(local_name!("value"))).map(str::to_string))
+                .unwrap_or_default()
         } else {
             Self::inner_html(&self.document, node)
         };

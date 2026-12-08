@@ -83,3 +83,25 @@ Blitz's painter (`blitz-paint/src/render.rs`) walks the tree once, from `render_
 - **`TextOnly`:** paints glyph runs and nothing else.
 
 Layout and style resolve once per frame and every layer reuses them. A frame costs one layout plus one paint per requested layer.
+
+## The inkling copy
+
+`copies/inkling/index.html` is the trailer copy of inkling's library. It was merged from frozen captures of the real preview build rather than recreated by hand: the pasted-card capture supplies the shell, sidebar, toast and pasted grid; the rest, partial-query and results captures supply their three masonry grids; and the search-focus capture supplies the expanded search field. Asset files are content-addressed locally and photos are downscaled to the resolution needed by the 1440×900 scale-2 twin.
+
+The merged fragments are switched only by film playback hooks. `did-capture` swaps the rest grid for the pasted grid, updates the library count and shows the capture toast; `did-search-click` swaps the resting pill for the expanded field; `did-query` swaps in the partial-query grid; and `did-enter`/`data-route="results"` swaps in the results grid and hides the toast. The hero card, landed card, search pill/field, ink-blot mascot, results grid and toast have `data-anchor` names. Hover is not baked in: it comes from `.is-hover` on the film pointer's hit chain. The mascot is deliberately static so a stationary copy does not repaint every frame.
+
+Render the trailer with:
+
+```sh
+studio render fixtures/film/inkling.film.json .scratch/inkling-trailer.mp4 --twin copies/inkling/index.html
+```
+
+Useful state checks are:
+
+```sh
+studio copy copies/inkling/index.html .scratch/inkling-copy 1440 900 2 \
+  --film fixtures/film/inkling.film.json --at 18
+cargo test --release -p studio --test play inkling_copy_follows_the_trailer_script
+```
+
+To re-score against a frozen real-app capture, render the copy at the equivalent film time, put both images at the same resolution, scale that capture's `regions.json` by the same factor, then run `studio twin diff reference candidate heatmap 2 --regions regions.json`. The frozen states are independent captures, not one continuous session: `search-focus`, `query-partial` and `results-rain` do not contain the trailer's earlier pasted card or count change, while the film copy correctly does. Their scores therefore measure renderer fidelity plus that intentional session difference, not renderer fidelity alone.

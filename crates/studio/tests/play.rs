@@ -230,3 +230,81 @@ fn measure_frame_cache_cost_at_1440x900_scale2() {
     let hit = hit_start.elapsed();
     println!("1440x900 scale2 frame: miss={miss:?} cache-hit={hit:?}");
 }
+
+
+fn inkling_player() -> (CopyPlayer, film::Film, BTreeMap<String, f64>) {
+    let src = std::fs::read_to_string(fixture_root().join("fixtures/film/inkling.film.json")).unwrap();
+    let film = film::Film::from_json(&src).unwrap();
+    let params = film.resolve_params(&BTreeMap::new()).unwrap();
+    let player = CopyPlayer::load(
+        &fixture_root().join("copies/inkling/index.html"),
+        1440,
+        900,
+        0.5,
+    );
+    (player, film, params)
+}
+
+fn apply_inkling(
+    player: &mut CopyPlayer,
+    film: &film::Film,
+    params: &BTreeMap<String, f64>,
+    t: f64,
+) {
+    let (frame, script) = eval(player, film, params, t);
+    player.frame(&frame, &script);
+}
+
+#[test]
+fn inkling_copy_follows_the_trailer_script() {
+    let (mut player, film, params) = inkling_player();
+
+    apply_inkling(&mut player, &film, &params, 13.0);
+    let state = player.debug_state();
+    assert!(
+        state["root-class"].split_whitespace().any(|class| class == "did-capture"),
+        "capture did-class at 13s: {}",
+        state["root-class"]
+    );
+    let landed = player.anchors().boxes["landed-card"];
+    assert!(
+        landed[2] > landed[0] + 100.0 && landed[3] > landed[1] + 80.0,
+        "landed card has a real box after capture: {landed:?}"
+    );
+
+    apply_inkling(&mut player, &film, &params, 16.75);
+    let state = player.debug_state();
+    assert_eq!(state["typed:@search-field"], "in the ra");
+    let field = player.anchors().boxes["search-field"];
+    assert!(
+        field[2] > field[0] + 250.0 && field[3] > field[1] + 10.0,
+        "expanded search field box: {field:?}"
+    );
+
+    apply_inkling(&mut player, &film, &params, 18.0);
+    let state = player.debug_state();
+    assert_eq!(state["typed:@search-field"], "in the rain");
+    assert_eq!(state.get("route").map(String::as_str), Some("results"));
+    for id in ["did-query", "did-enter"] {
+        assert!(
+            state["root-class"].split_whitespace().any(|class| class == id),
+            "{id} at 18s: {}",
+            state["root-class"]
+        );
+    }
+    for name in ["results-grid", "hero-card"] {
+        let box_ = player.anchors().boxes[name];
+        assert!(
+            box_[2] > box_[0] && box_[3] > box_[1],
+            "{name} has a nonzero results box: {box_:?}"
+        );
+    }
+
+    apply_inkling(&mut player, &film, &params, 21.2);
+    let state = player.debug_state();
+    assert!(
+        state["anchor-class:hero-card"].split_whitespace().any(|class| class == "is-hover"),
+        "hero hit chain is hovered at the film's park point: {}",
+        state["anchor-class:hero-card"]
+    );
+}
