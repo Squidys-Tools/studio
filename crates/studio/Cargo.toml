@@ -13,6 +13,7 @@ blitz-html = { path = "../../vendor/blitz/packages/blitz-html" }
 blitz-net = { path = "../../vendor/blitz/packages/blitz-net" }
 blitz-paint = { path = "../../vendor/blitz/packages/blitz-paint" }
 blitz-traits = { path = "../../vendor/blitz/packages/blitz-traits" }
+film = { path = "../film" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 peniko = "0.6.0"
 png = "0.18"

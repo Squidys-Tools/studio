@@ -274,6 +274,18 @@ impl Parser<'_> {
             }
             _ => {
                 self.i -= 1;
+                // An expression that stops after an operator is often a `$name` the shell
+                // expanded to nothing.
+                if self.i >= self.toks.len()
+                    && self
+                        .src
+                        .trim_end()
+                        .ends_with(['+', '-', '*', '/', '(', ','])
+                {
+                    return Err(self.err(
+                        "expected a value (it ends early: a `$name` written in a shell may have been expanded away; single-quote it)",
+                    ));
+                }
                 Err(self.err("expected a value"))
             }
         }

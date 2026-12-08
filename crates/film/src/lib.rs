@@ -1,9 +1,11 @@
 //! The film core: a film as data, evaluated to a frame state at any time. Pure and
 //! deterministic; no rendering, no I/O beyond parsing.
 
+pub mod cli;
+pub mod doc;
 pub mod eval;
 pub mod expr;
 pub mod model;
 
-pub use eval::{Anchors, Frame, check, cues, script_at, state_at};
+pub use eval::{Anchors, Frame, check, cues, script_at, state_at, timings};
 pub use model::{FPS, Film, Problem};

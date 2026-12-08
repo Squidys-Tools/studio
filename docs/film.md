@@ -1,6 +1,6 @@
 # Films
 
-The film core (`crates/film`) turns a film file into the frame state at any time. It is pure: the same film, params, anchors and time always give the same state. The agent-facing surface over it (CLI, op stream or edited file) is still being chosen; this page describes the data underneath.
+The film core (`crates/film`) turns a film file into the frame state at any time. It is pure: the same film, params, anchors and time always give the same state. Agents and the UI read and edit films through `studio film` (or the `film` binary): reads, `check`, and JSON ops through `apply`, each write checked before it lands. `docs/film-cli.md` is its guide, which `film help` prints. This page describes the data underneath.
 
 ## A film
 

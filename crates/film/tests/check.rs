@@ -34,9 +34,13 @@ fn names_the_value_and_suggests_the_fix() {
           { "id": "a", "start": 0, "move": { "from": "heroo", "to": "hero", "k": "u" } }
         ]"#,
     );
+    // One check reports every problem: a broken shot does not hide a broken pose.
     assert_eq!(
         lines(&f, None),
-        ["shots.a.move: no pose `heroo` (did you mean `hero`?)"]
+        [
+            "shots.a.move: no pose `heroo` (did you mean `hero`?)",
+            "poses.hero[\"camera.distance\"]: no param `$pushDistanse` (did you mean `pushDistance`?)",
+        ]
     );
     let f = film(
         r#""params": { "pushDistance": { "value": 340, "min": 200, "max": 700 } },
@@ -96,7 +100,7 @@ fn load_errors_are_located_too() {
     );
     assert_eq!(
         Film::from_json(&src).unwrap_err().to_string(),
-        "shots.a.set[\"camera.roll\"]: expected a value in `1 +` at column 4"
+        "shots.a.set[\"camera.roll\"]: expected a value (it ends early: a `$name` written in a shell may have been expanded away; single-quote it) in `1 +` at column 4"
     );
 }
 
