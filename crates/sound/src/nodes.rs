@@ -14,7 +14,7 @@ pub fn process_biquad(
     q: f64,
     sample_rate: u32,
 ) -> Vec<f32> {
-    // Web Audio's BiquadFilter Q parameter is in decibels. Chromium normalizes the
+    // Web Audio's lowpass and highpass read Q in decibels. Chromium normalizes the
     // frequency before evaluating the cookbook and multiplies by 1/a0 rather than dividing;
     // keeping that operation order matters when the goal is a deep null.
     let normalized_frequency = frequency / (0.5 * sample_rate as f64);
@@ -45,7 +45,11 @@ pub fn process_biquad(
                 1.0 - alpha,
             )
         }
-        BiquadKind::Bandpass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cosw, 1.0 - alpha),
+        // Only lowpass and highpass read Q in decibels; bandpass reads it as linear.
+        BiquadKind::Bandpass => {
+            let alpha = theta.sin() / (2.0 * q);
+            (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cosw, 1.0 - alpha)
+        }
     };
     let a0_inverse = 1.0 / a0;
     let c = crate::dsp::BiquadCoefficients {
