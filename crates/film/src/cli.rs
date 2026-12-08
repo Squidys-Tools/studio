@@ -1,63 +1,48 @@
 //! `film`: read, check and edit a film from the command line. Every command prints a
 //! few compact lines; every write is checked first and refused if it adds a problem.
 
-use crate::doc::{Doc, Step, cli_value, compact, display_in};
+use crate::doc::{Doc, Step, compact, display_in};
 use crate::eval::{Anchors, check, cues, script_at, state_at, timings};
-use crate::model::{FPS, Film, SCALARS, TITLE_STYLES, TRACKS, VECTORS, suggest};
+use crate::model::{FPS, Film, SCALARS, VECTORS, suggest};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 const USAGE: &str = "\
-usage: film <command> <film.json> ...
+usage: film <command> <film.json> ...   (`film help` prints the whole guide)
 read:
-  show <film> [path]           outline, or one part as JSON (path: poses.hero, shots.found, cues.3)
+  show <film> [path...]        outline, or parts as JSON: poses.hero, shots.found, cues.3,
+                               cues[track=ticks], script.actions[do=pointer]
   timeline <film>              shots, script actions and cues with resolved times
   look <film> <t>[,<t>...] [field-prefix...]   frame state at times
   check <film>                 every problem, one per line; `ok` if none, then what changed on
                                screen since the last clean check
   diff <a> <b>                 what differs between two films, as frames and cues
-edit as JSON ops:
-  apply <film> '<ops>' [--dry] [--force]   ops: {\"set\":path,\"value\":v} {\"add\":path,\"value\":v} {\"rm\":path}
-                               {\"shift\":t,\"by\":s}; cues[track=ticks,gain=0.9] in a set or rm path picks every match
-moving time:
-  shift <film> <t> <seconds>   move everything at or after t later (or earlier, if negative)
-edit with verbs:
-  set <film> <where> key=value...    unset <film> <where> key...    rm <film> <where>
-  add <film> shot|pose|param|cue|title|action [name] key=value...
-  add <film> cue track=T from=A to=B every=S [gain=G note=N]     a series of cues, A to B inclusive
-  batch <film> '<lines>'|@file|-     verb commands and shift lines without the film, one per line, all or none
-  where: film base mod def pose:NAME shot:ID shot:ID:def param:NAME cue:N action:N|ID title:SHOT:N
-         cues:key=value,...   every cue that matches; at=A..B matches resolved times
+edit:
+  apply <film> <ops> [--dry] [--force]   ops as JSON inline, @file, or - for stdin:
+      {\"set\":path,\"value\":v} {\"add\":path,\"value\":v} {\"rm\":path} {\"shift\":t,\"by\":s}
+      a path can pick items by what they are: cues[track=ticks,gain=0.9],
+      script.actions[do=pointer,at=20..21]
+  shift <film> <t> <seconds> [--dry]     move everything at or after t later (earlier if negative)
 tools:
   fmt <film>                   rewrite the file in the standard layout
   dump <film> [all|<t>,...]    the resolved film as JSON: params, shots, actions, cues, frames";
 
-const COMMANDS: [&str; 15] = [
-    "show", "timeline", "look", "check", "diff", "apply", "set", "unset", "add", "rm", "shift",
-    "batch", "fmt", "dump", "help",
+/// The whole guide, for `film help`.
+const GUIDE: &str = include_str!("../../../docs/film-cli.md");
+
+const COMMANDS: [&str; 10] = [
+    "show", "timeline", "look", "check", "diff", "apply", "shift", "fmt", "dump", "help",
 ];
 
-static OUT: Mutex<String> = Mutex::new(String::new());
+const OPS_HELP: &str = "ops: {\"set\":path,\"value\":v} {\"add\":path,\"value\":v} {\"rm\":path} {\"shift\":t,\"by\":s}";
 
-/// Every command prints through here, so a run's whole output can be logged.
 fn say(s: impl AsRef<str>) {
-    let mut o = OUT.lock().unwrap_or_else(|e| e.into_inner());
-    o.push_str(s.as_ref().trim_end_matches('\n'));
-    o.push('\n');
+    println!("{}", s.as_ref().trim_end_matches('\n'));
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let code = dispatch(args);
-    let out = std::mem::take(&mut *OUT.lock().unwrap_or_else(|e| e.into_inner()));
-    print!("{out}");
-    log_call(args, code, &out);
-    code
-}
-
-fn dispatch(args: &[String]) -> i32 {
     let Some((cmd, rest)) = args.split_first() else {
         say(USAGE);
         return 2;
@@ -69,15 +54,22 @@ fn dispatch(args: &[String]) -> i32 {
         "check" => check_cmd(rest),
         "diff" => diff_cmd(rest),
         "apply" => apply_cmd(rest),
-        "set" | "unset" | "add" | "rm" => verb_cmd(cmd, rest),
         "shift" => shift_cmd(rest),
-        "batch" => batch_cmd(rest),
         "fmt" => fmt_cmd(rest),
         "dump" => dump_cmd(rest),
         "help" | "--help" | "-h" => {
-            say(USAGE);
+            say(GUIDE);
             return 0;
         }
+        "set" | "add" | "rm" | "unset" => Err(format!(
+            "no command `{cmd}`: edits are JSON ops, as in film apply <film> '{{\"{}\":\"base.dof.blur\"{}}}'\n{OPS_HELP}",
+            if cmd == "unset" { "rm" } else { cmd.as_str() },
+            if matches!(cmd.as_str(), "set" | "add") {
+                ",\"value\":0.1"
+            } else {
+                ""
+            }
+        )),
         other => Err(format!(
             "no command `{other}`{}\n{USAGE}",
             suggest(other, COMMANDS)
@@ -89,34 +81,6 @@ fn dispatch(args: &[String]) -> i32 {
             say(msg);
             1
         }
-    }
-}
-
-/// When a `film-log` folder sits beside the binary, append one JSON line per run: the
-/// arguments, exit code and output. Bake-offs use it to count calls and mistakes.
-fn log_call(args: &[String], code: i32, out: &str) {
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("film-log")))
-    else {
-        return;
-    };
-    if !dir.is_dir() {
-        return;
-    }
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    let cwd = std::env::current_dir()
-        .map(|d| d.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let line = json!({ "ms": ms, "cwd": cwd, "args": args, "code": code, "out": out });
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("calls.jsonl"))
-    {
-        let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
     }
 }
 
@@ -187,57 +151,74 @@ fn need(film: Result<Film, String>) -> Result<Film, String> {
 
 // ---------------------------------------------------------------- reading
 
+/// The value at a path. A path that names nothing says what is there instead.
+fn lookup(doc: &Doc, p: &str) -> Result<Value, String> {
+    let found = doc.resolve(p).and_then(|steps| match doc.get(&steps) {
+        Some(v) => Ok(v.clone()),
+        None => {
+            let parent = &steps[..steps.len().saturating_sub(1)];
+            let above = doc.get(parent);
+            // Field keys are flat: `base.dof` shows every `dof.*` key.
+            if let (Some(Value::Object(m)), Some(Step::Key(k))) = (above, steps.last()) {
+                let pre = format!("{k}.");
+                let sub: Map<String, Value> = m
+                    .iter()
+                    .filter(|(x, _)| x.starts_with(&pre))
+                    .map(|(x, v)| (x.clone(), v.clone()))
+                    .collect();
+                if !sub.is_empty() {
+                    return Ok(Value::Object(sub));
+                }
+            }
+            let what = if parent.is_empty() {
+                "the film".to_string()
+            } else {
+                format!("`{}`", display_in(doc, parent))
+            };
+            let has = match above {
+                Some(Value::Object(m)) if m.is_empty() => format!("; {what} is empty"),
+                Some(Value::Object(m)) => format!(
+                    "; {what} has {}",
+                    m.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                Some(Value::Array(a)) => format!("; {what} has {} items", a.len()),
+                _ => String::new(),
+            };
+            Err(format!("{}: nothing there{has}", display_in(doc, &steps)))
+        }
+    });
+    found.map_err(|e| format!("{e}{}", place_hint(doc, p)))
+}
+
 fn show(args: &[String]) -> Res {
     let (path, rest) = film_arg(args)?;
     let loaded = load(path)?;
-    if let Some(p) = rest.first() {
-        let found = loaded
-            .doc
-            .resolve(p)
-            .and_then(|steps| match loaded.doc.get(&steps) {
-                Some(v) => Ok(v.clone()),
-                None => {
-                    let parent = &steps[..steps.len().saturating_sub(1)];
-                    let above = loaded.doc.get(parent);
-                    // Field keys are flat: `base.dof` shows every `dof.*` key.
-                    if let (Some(Value::Object(m)), Some(Step::Key(k))) = (above, steps.last()) {
-                        let pre = format!("{k}.");
-                        let sub: Map<String, Value> = m
-                            .iter()
-                            .filter(|(x, _)| x.starts_with(&pre))
-                            .map(|(x, v)| (x.clone(), v.clone()))
-                            .collect();
-                        if !sub.is_empty() {
-                            return Ok(Value::Object(sub));
-                        }
+    if !rest.is_empty() {
+        // One plain path prints as the file writes it; several, or a filter, one per line.
+        let mut items = Vec::new();
+        let mut labelled = rest.len() > 1;
+        for p in rest {
+            match expand_filter(&loaded.doc, p)? {
+                Some(paths) => {
+                    labelled = true;
+                    for q in paths.into_iter().rev() {
+                        let v = lookup(&loaded.doc, &q)?;
+                        items.push((q, v));
                     }
-                    let what = if parent.is_empty() {
-                        "the film".to_string()
-                    } else {
-                        format!("`{}`", display_in(&loaded.doc, parent))
-                    };
-                    let has = match above {
-                        Some(Value::Object(m)) if m.is_empty() => format!("; {what} is empty"),
-                        Some(Value::Object(m)) => format!(
-                            "; {what} has {}",
-                            m.keys().cloned().collect::<Vec<_>>().join(", ")
-                        ),
-                        Some(Value::Array(a)) => format!("; {what} has {} items", a.len()),
-                        _ => String::new(),
-                    };
-                    Err(format!(
-                        "{}: nothing there{has}",
-                        display_in(&loaded.doc, &steps)
-                    ))
                 }
-            });
-        let value = found.map_err(|e| format!("{e}{}", place_hint(&loaded.doc, p)))?;
-        let mut doc = Doc { root: value };
-        if !doc.root.is_object() {
-            say(compact(&doc.root));
-        } else {
-            doc.sort_shots();
-            say(doc.text());
+                None => items.push((p.clone(), lookup(&loaded.doc, p)?)),
+            }
+        }
+        for (p, v) in items {
+            if labelled {
+                say(format!("{p}: {}", compact(&v)));
+            } else if v.is_object() {
+                let mut doc = Doc { root: v };
+                doc.sort_shots();
+                say(doc.text());
+            } else {
+                say(compact(&v));
+            }
         }
         return Ok(0);
     }
@@ -661,9 +642,10 @@ fn check_cmd(args: &[String]) -> Res {
     let before = std::fs::read_to_string(last_clean(path)).ok();
     if let Some(before) = before.filter(|b| *b != loaded.text)
         && let Ok(old) = Film::from_json(&before)
+        && let Ok(old_doc) = Doc::parse(&before)
     {
         say("since the last clean check:");
-        match effect(&old, &film, 10) {
+        match effect((&old, &old_doc.root), (&film, &loaded.doc.root), 10) {
             Ok(lines) if lines.is_empty() => say("  no on-screen change"),
             Ok(lines) => lines.iter().for_each(|l| say(format!("  {l}"))),
             Err(e) => say(format!("  (cannot compare: {e})")),
@@ -752,9 +734,10 @@ fn diff_cmd(args: &[String]) -> Res {
     let [a, b, ..] = args else {
         return Err("usage: diff <a.json> <b.json>".into());
     };
-    let fa = need(load(a)?.film)?;
-    let fb = need(load(b)?.film)?;
-    let lines = effect(&fa, &fb, usize::MAX)?;
+    let (la, lb) = (load(a)?, load(b)?);
+    let fa = need(la.film)?;
+    let fb = need(lb.film)?;
+    let lines = effect((&fa, &la.doc.root), (&fb, &lb.doc.root), usize::MAX)?;
     if lines.is_empty() {
         say("same");
         return Ok(0);
@@ -769,7 +752,11 @@ fn diff_cmd(args: &[String]) -> Res {
 
 /// What changes between two films, as a viewer would see it: params, shot timing,
 /// every frame state field, titles, cues and the script. At most `limit` lines.
-pub fn effect(a: &Film, b: &Film, limit: usize) -> Result<Vec<String>, String> {
+fn effect(
+    (a, ra): (&Film, &Value),
+    (b, rb): (&Film, &Value),
+    limit: usize,
+) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let pa = params_of(a);
     let pb = params_of(b);
@@ -864,8 +851,8 @@ pub fn effect(a: &Film, b: &Film, limit: usize) -> Result<Vec<String>, String> {
         at: f64,
     }
     let mut spans: BTreeMap<&str, Span> = BTreeMap::new();
-    let mut title_span: Option<(f64, f64, Vec<String>)> = None;
-    let mut script_span: Option<(f64, f64, Vec<String>)> = None;
+    // Each title that looks different, and over which span.
+    let mut title_spans: Vec<(String, f64, f64)> = Vec::new();
     for f in 0..=frames {
         let t = f as f64 / FPS;
         let sa = state_at(a, t, &pa, &anchors).map_err(|p| p.to_string())?;
@@ -895,41 +882,14 @@ pub fn effect(a: &Film, b: &Film, limit: usize) -> Result<Vec<String>, String> {
         };
         let (ta, tb) = (titles(&sa), titles(&sb));
         if ta != tb {
-            let names: Vec<String> = tb
-                .iter()
-                .chain(&ta)
-                .filter(|x| !(ta.contains(x) && tb.contains(x)))
-                .map(|x| x.rsplitn(3, ' ').last().unwrap_or("").to_string())
-                .collect();
-            let e = title_span.get_or_insert((t, t, Vec::new()));
-            e.1 = t;
-            for n in names {
-                if !e.2.contains(&n) {
-                    e.2.push(n);
+            for x in tb.iter().chain(&ta) {
+                if ta.contains(x) && tb.contains(x) {
+                    continue;
                 }
-            }
-        }
-        let ca = script_at(a, t, &pa, &anchors).map_err(|p| p.to_string())?;
-        let cb = script_at(b, t, &pb, &anchors).map_err(|p| p.to_string())?;
-        if ca != cb {
-            let mut what = Vec::new();
-            if ca.pointer != cb.pointer {
-                what.push("pointer".to_string());
-            }
-            if ca.typed != cb.typed {
-                what.push("typing".to_string());
-            }
-            if ca.scroll != cb.scroll {
-                what.push("scroll".to_string());
-            }
-            if ca.fired != cb.fired {
-                what.push("fired actions".to_string());
-            }
-            let e = script_span.get_or_insert((t, t, Vec::new()));
-            e.1 = t;
-            for w in what {
-                if !e.2.contains(&w) {
-                    e.2.push(w);
+                let name = x.rsplitn(3, ' ').last().unwrap_or("").to_string();
+                match title_spans.iter_mut().find(|e| e.0 == name) {
+                    Some(e) => e.2 = t,
+                    None => title_spans.push((name, t, t)),
                 }
             }
         }
@@ -941,7 +901,8 @@ pub fn effect(a: &Film, b: &Film, limit: usize) -> Result<Vec<String>, String> {
             format!("{}–{}", secs(a), secs(b))
         }
     };
-    // Fields that change over the same span share a line: `23–25.17: camera.distance -38.4, ...`.
+    // Fields that change over the same span share a line, each with its largest change:
+    // `23–25.17 changed by up to: camera.distance -38.4, ...`.
     let mut groups: Vec<((f64, f64), Vec<String>)> = Vec::new();
     for (path, s) in &spans {
         let sign = if s.delta > 0.0 { "+" } else { "" };
@@ -964,17 +925,23 @@ pub fn effect(a: &Film, b: &Film, limit: usize) -> Result<Vec<String>, String> {
     let budget = limit.saturating_sub(out.len()).max(3);
     let more = groups.len().saturating_sub(budget);
     for ((x, y), items) in groups.iter().take(budget) {
-        out.push(format!("{}: {}", span_text(*x, *y), items.join(", ")));
+        out.push(format!(
+            "{} changed by up to: {}",
+            span_text(*x, *y),
+            items.join(", ")
+        ));
     }
     if more > 0 {
         out.push(format!("... and {more} more spans (film diff for all)"));
     }
-    if let Some((x, y, names)) = title_span {
-        out.push(format!("titles {}: {}", span_text(x, y), names.join(", ")));
+    if !title_spans.is_empty() {
+        let items: Vec<String> = title_spans
+            .iter()
+            .map(|(name, x, y)| format!("{name} {}", span_text(*x, *y)))
+            .collect();
+        out.push(format!("titles: {}", items.join(", ")));
     }
-    if let Some((x, y, what)) = script_span {
-        out.push(format!("script {}: {}", span_text(x, y), what.join(", ")));
-    }
+    out.extend(script_changes((a, ra), (b, rb))?);
     // A cue is its sound (track, note, gain) at a time; one whose time alone changed moved.
     let sound = |c: &crate::eval::CueOut| {
         let mut s = c.track.clone();
@@ -1078,20 +1045,193 @@ pub fn effect(a: &Film, b: &Film, limit: usize) -> Result<Vec<String>, String> {
         out.push(format!("cues added: {}", grouped(plain(&added))));
     }
     if !moved.is_empty() {
-        let items = moved
+        // Cues of one sound moved by one amount share an entry: old times → new times.
+        let mut runs: Vec<(String, f64, Vec<f64>)> = Vec::new();
+        for (s, t, d) in moved {
+            let k = if s.starts_with("keys") {
+                "keys (from typing)".to_string()
+            } else {
+                s
+            };
+            match runs.iter_mut().find(|r| r.0 == k && (r.1 - d).abs() < 1e-9) {
+                Some(r) => r.2.push(t),
+                None => runs.push((k, d, vec![t])),
+            }
+        }
+        let items: Vec<String> = runs
             .into_iter()
-            .map(|(s, t, d)| {
-                (
-                    s,
-                    format!(" by {}{}", if d < 0.0 { "" } else { "+" }, num(d)),
-                    t,
-                )
+            .map(|(k, d, ts)| {
+                let to = ts.iter().map(|t| t + d).collect();
+                format!("{k} {} → {}", times_text(ts), times_text(to))
             })
             .collect();
-        out.push(format!("cues moved: {}", grouped(items)));
+        out.push(format!("cues moved: {}", items.join("; ")));
     }
     if !gone.is_empty() {
         out.push(format!("cues removed: {}", grouped(plain(&gone))));
+    }
+    Ok(out)
+}
+
+/// One script action as the report names it.
+struct Act {
+    kind: String,
+    id: Option<String>,
+    keys: Vec<(String, String)>,
+    at: f64,
+    end: f64,
+}
+
+impl Act {
+    fn when(&self) -> String {
+        if self.end > self.at + 1e-9 {
+            format!("{}–{}", num(self.at), num(self.end))
+        } else {
+            num(self.at)
+        }
+    }
+
+    /// `type harbor`, `click @card`: its kind and what tells it apart.
+    fn name(&self) -> String {
+        let tell = self.id.clone().or_else(|| {
+            ["target", "key", "hash", "url"]
+                .iter()
+                .find_map(|k| self.keys.iter().find(|(x, _)| x == k))
+                .map(|(_, v)| v.trim_matches('"').to_string())
+        });
+        match tell {
+            Some(t) => format!("{} {t}", self.kind),
+            None => self.kind.clone(),
+        }
+    }
+
+    fn keys_text(&self) -> String {
+        self.keys.iter().map(|(k, v)| format!(" {k}={v}")).collect()
+    }
+}
+
+fn acts(film: &Film, raw: &Value) -> Result<Vec<Act>, String> {
+    let (_, times) = timings(film, &params_of(film), &lenient()).map_err(|p| p.to_string())?;
+    let raw = raw
+        .get("script")
+        .and_then(|s| s.get("actions"))
+        .and_then(Value::as_array);
+    Ok(times
+        .iter()
+        .enumerate()
+        .map(|(i, (at, end))| {
+            let item = raw.and_then(|x| x.get(i));
+            let keys = item
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| !matches!(k.as_str(), "at" | "id" | "do"))
+                .map(|(k, v)| (k.clone(), compact(v)))
+                .collect();
+            Act {
+                kind: raw_str(item.and_then(|x| x.get("do"))),
+                id: item
+                    .and_then(|x| x.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                keys,
+                at: *at,
+                end: *end,
+            }
+        })
+        .collect())
+}
+
+/// Script actions that differ, action by action: when each happens and what it does.
+fn script_changes(
+    (a, ra): (&Film, &Value),
+    (b, rb): (&Film, &Value),
+) -> Result<Vec<String>, String> {
+    let (mut xa, mut xb) = (acts(a, ra)?, acts(b, rb)?);
+    xa.sort_by(|x, y| x.at.total_cmp(&y.at));
+    xb.sort_by(|x, y| x.at.total_cmp(&y.at));
+    let same_time = |x: &Act, y: &Act| (x.at - y.at).abs() < 1e-9 && (x.end - y.end).abs() < 1e-9;
+    let same_deed = |x: &Act, y: &Act| x.kind == y.kind && x.id == y.id && x.keys == y.keys;
+    let mut left: Vec<&Act> = xa.iter().collect();
+    let mut new: Vec<&Act> = Vec::new();
+    for y in &xb {
+        match left.iter().position(|x| same_deed(x, y) && same_time(x, y)) {
+            Some(i) => {
+                left.remove(i);
+            }
+            None => new.push(y),
+        }
+    }
+    // Pair what is left: by id, then the same action at another time, then the same kind
+    // in time order.
+    let by_id = |x: &Act, y: &Act| x.id.is_some() && x.id == y.id;
+    let by_kind = |x: &Act, y: &Act| x.kind == y.kind;
+    let passes: [&dyn Fn(&Act, &Act) -> bool; 3] = [&by_id, &same_deed, &by_kind];
+    let mut pairs: Vec<(&Act, &Act)> = Vec::new();
+    for pass in passes {
+        new.retain(|y| match left.iter().position(|x| pass(x, y)) {
+            Some(i) => {
+                pairs.push((left.remove(i), y));
+                false
+            }
+            None => true,
+        });
+    }
+    let mut moved = Vec::new();
+    let mut changed = Vec::new();
+    for (x, y) in pairs {
+        if same_deed(x, y) {
+            moved.push(format!("{} {}→{}", y.name(), x.when(), y.when()));
+            continue;
+        }
+        let mut what = vec![if same_time(x, y) {
+            y.when()
+        } else {
+            format!("{}→{}", x.when(), y.when())
+        }];
+        if x.kind != y.kind {
+            what.push(format!("do {}→{}", x.kind, y.kind));
+        }
+        if x.id != y.id {
+            let id = |a: &Act| a.id.clone().unwrap_or_else(|| "none".into());
+            what.push(format!("id {}→{}", id(x), id(y)));
+        }
+        for (k, v) in &y.keys {
+            match x.keys.iter().find(|(q, _)| q == k) {
+                Some((_, old)) if old == v => {}
+                Some((_, old)) => what.push(format!("{k} {old}→{v}")),
+                None => what.push(format!("+{k}={v}")),
+            }
+        }
+        for (k, _) in x
+            .keys
+            .iter()
+            .filter(|(k, _)| !y.keys.iter().any(|(q, _)| q == k))
+        {
+            what.push(format!("-{k}"));
+        }
+        changed.push(format!("{} {}", y.name(), what.join(", ")));
+    }
+    let mut out = Vec::new();
+    for (label, items) in [
+        ("changed", changed),
+        ("moved", moved),
+        (
+            "added",
+            new.iter()
+                .map(|y| format!("{} {}{}", y.name(), y.when(), y.keys_text()))
+                .collect(),
+        ),
+        (
+            "removed",
+            left.iter()
+                .map(|x| format!("{} {}", x.name(), x.when()))
+                .collect(),
+        ),
+    ] {
+        if !items.is_empty() {
+            out.push(format!("script {label}: {}", items.join("; ")));
+        }
     }
     Ok(out)
 }
@@ -1171,31 +1311,252 @@ impl Edit {
     }
 }
 
-/// `cues[track=ticks,gain=0.9].gain` names that key on every matching cue: the paths, one
-/// per cue, highest index first so removals do not move the ones still to come.
-fn expand_cue_filter(doc: &Doc, path: &str) -> Result<Option<Vec<String>>, String> {
-    let Some(inner) = path.strip_prefix("cues[") else {
-        return Ok(None);
-    };
-    let Some((filter, rest)) = inner.split_once(']') else {
-        return Ok(None);
-    };
-    if !filter.contains('=') {
-        return Ok(None);
+/// A list whose items a path can pick by what they are.
+#[derive(Clone, Copy, PartialEq)]
+enum List {
+    Cues,
+    Actions,
+}
+
+impl List {
+    fn path(self) -> &'static str {
+        match self {
+            List::Cues => "cues",
+            List::Actions => "script.actions",
+        }
     }
-    let mut picked = match_cues(doc, filter)?;
+
+    fn noun(self) -> &'static str {
+        match self {
+            List::Cues => "cue",
+            List::Actions => "action",
+        }
+    }
+
+    fn keys(self) -> &'static [&'static str] {
+        match self {
+            List::Cues => &["at", "track", "gain", "note"],
+            List::Actions => &[
+                "at", "end", "do", "id", "to", "duration", "target", "text", "cps", "key", "url",
+                "title", "by", "hash",
+            ],
+        }
+    }
+}
+
+/// `cues[track=ticks,gain=0.9].gain` or `script.actions[do=pointer,at=20..21].to`: the
+/// list, the filter and the rest of the path. `None` for a plain path.
+fn split_filter(path: &str) -> Option<(List, &str, &str)> {
+    for list in [List::Cues, List::Actions] {
+        let Some(inner) = path
+            .strip_prefix(list.path())
+            .and_then(|r| r.strip_prefix('['))
+        else {
+            continue;
+        };
+        let mut depth = 0;
+        for (i, c) in inner.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' if depth == 0 => {
+                    let filter = &inner[..i];
+                    return filter
+                        .contains('=')
+                        .then_some((list, filter, &inner[i + 1..]));
+                }
+                ']' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Split at the commas outside brackets: `do=pointer,to=[320,380]`.
+fn split_top(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut from) = (0, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&s[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[from..]);
+    out
+}
+
+/// Whether a value as written is what a filter gives: numbers within 1e-6, strings
+/// ignoring spaces, lists item by item.
+fn same_value(have: &Value, want: &Value) -> bool {
+    match (have, want) {
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() < 1e-6,
+            _ => false,
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_value(x, y))
+        }
+        (Value::String(a), Value::String(b)) => a.replace(' ', "") == b.replace(' ', ""),
+        (Value::String(a), b) => a.replace(' ', "") == compact(b).replace(' ', ""),
+        _ => have == want,
+    }
+}
+
+/// The indexes of the items a filter picks. `at` (and an action's `end`) compare resolved
+/// times, and `A..B` is a range; other keys compare the value as written.
+fn match_items(doc: &Doc, list: List, filter: &str) -> Result<Vec<usize>, String> {
+    let film = Film::from_json(&doc.text()).map_err(|p| format!("the film does not load: {p}"))?;
+    let (cue_times, action_times) =
+        timings(&film, &params_of(&film), &lenient()).map_err(|p| p.to_string())?;
+    let raw = match list {
+        List::Cues => doc.root.get("cues"),
+        List::Actions => doc.root.get("script").and_then(|s| s.get("actions")),
+    }
+    .and_then(Value::as_array)
+    .cloned()
+    .unwrap_or_default();
+    let time = |i: usize, k: &str| match (list, k) {
+        (List::Cues, _) => cue_times[i],
+        (List::Actions, "end") => action_times[i].1,
+        (List::Actions, _) => action_times[i].0,
+    };
+    let count = match list {
+        List::Cues => cue_times.len(),
+        List::Actions => action_times.len(),
+    };
+    let mut tests = Vec::new();
+    for kv in split_top(filter) {
+        let kv = kv.trim();
+        if kv.is_empty() {
+            continue;
+        }
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| format!("`{kv}` is not key=value"))?;
+        let (k, v) = (k.trim(), v.trim());
+        if !list.keys().contains(&k) {
+            return Err(format!(
+                "{}s can be picked by {}{}",
+                list.noun(),
+                list.keys().join(", "),
+                suggest(k, list.keys().iter().copied())
+            ));
+        }
+        tests.push((k, v));
+    }
+    let timed = |k: &str| k == "at" || (k == "end" && list == List::Actions);
+    let pass = |i: usize, k: &str, v: &str| -> bool {
+        if timed(k) {
+            let t = time(i, k);
+            return match v.split_once("..") {
+                Some((a, b)) => match (a.parse::<f64>(), b.parse::<f64>()) {
+                    (Ok(a), Ok(b)) => t >= a - 1e-6 && t <= b + 1e-6,
+                    _ => false,
+                },
+                None => v.parse().is_ok_and(|x: f64| (x - t).abs() < 1e-6),
+            };
+        }
+        let want = serde_json::from_str::<Value>(v).unwrap_or_else(|_| Value::String(v.into()));
+        raw[i].get(k).is_some_and(|have| same_value(have, &want))
+    };
+    let n = raw.len().min(count);
+    let picked: Vec<usize> = (0..n)
+        .filter(|&i| tests.iter().all(|(k, v)| pass(i, k, v)))
+        .collect();
+    if picked.is_empty() {
+        // Say where the ones that match all but the time are.
+        let near: Vec<f64> = (0..n)
+            .filter(|&i| tests.iter().all(|(k, v)| timed(k) || pass(i, k, v)))
+            .map(|i| time(i, "at"))
+            .collect();
+        let hint = if tests.iter().any(|(k, _)| timed(k)) && !near.is_empty() {
+            format!(
+                "; but for the time it would pick those at {}",
+                times_text(near)
+            )
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "no {} matches `{filter}`{hint} (`film timeline` lists them all)",
+            list.noun()
+        ));
+    }
+    Ok(picked)
+}
+
+/// The paths a filtered path names, highest index first so removals do not move the ones
+/// still to come. `None` for a plain path.
+fn expand_filter(doc: &Doc, path: &str) -> Result<Option<Vec<String>>, String> {
+    let Some((list, filter, rest)) = split_filter(path) else {
+        return Ok(None);
+    };
+    let mut picked = match_items(doc, list, filter)?;
     picked.reverse();
     Ok(Some(
         picked
             .into_iter()
-            .map(|i| format!("cues.{i}{rest}"))
+            .map(|i| format!("{}.{i}{rest}", list.path()))
             .collect(),
     ))
 }
 
-/// Apply edits in order; returns a note for each shift.
-fn apply_edits(doc: &mut Doc, edits: &[Edit]) -> Result<Vec<String>, String> {
-    let mut notes = Vec::new();
+/// Keys whose string values are names or text, not expressions.
+const NAME_KEYS: &[&str] = &[
+    "id", "name", "pose", "from", "extends", "label", "unit", "track", "note", "text", "style",
+    "do", "target", "key", "url", "title", "hash",
+];
+
+/// A path step after `at`: `.key`, or `["camera.distance"]` for a flat field key.
+fn join(at: &str, key: &str) -> String {
+    if key.contains('.') {
+        format!("{at}[\"{key}\"]")
+    } else if at.is_empty() {
+        key.to_string()
+    } else {
+        format!("{at}.{key}")
+    }
+}
+
+/// Every expression inside an added value, as `path = expr`.
+fn expressions_in(v: &Value, at: &str, parent: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                let name = NAME_KEYS.contains(&k.as_str()) || (k == "to" && parent == "move");
+                if !(name && x.is_string()) {
+                    expressions_in(x, &join(at, k), k, out);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for (i, x) in a.iter().enumerate() {
+                expressions_in(x, &format!("{at}[{i}]"), parent, out);
+            }
+        }
+        Value::String(s) => out.push(format!("{at} = {s}")),
+        _ => {}
+    }
+}
+
+/// What a run of edits did beyond what shows on screen.
+#[derive(Default)]
+struct Applied {
+    /// What each shift moved.
+    notes: Vec<String>,
+    /// Expressions written, and what each replaced: `path = expr (was old)`.
+    exprs: Vec<String>,
+}
+
+/// Apply edits in order, each seeing the ones before it.
+fn apply_edits(doc: &mut Doc, edits: &[Edit]) -> Result<Applied, String> {
+    let mut done = Applied::default();
     for (n, edit) in edits.iter().enumerate() {
         let fail = |e: String| {
             if edits.len() == 1 {
@@ -1204,47 +1565,82 @@ fn apply_edits(doc: &mut Doc, edits: &[Edit]) -> Result<Vec<String>, String> {
                 format!("edit {} ({}): {e}", n + 1, edit.describe())
             }
         };
-        let paths = |doc: &Doc, p: &str| -> Result<Vec<String>, String> {
-            Ok(expand_cue_filter(doc, p)?.unwrap_or_else(|| vec![p.to_string()]))
-        };
         match edit {
             Edit::Set(p, v) => {
-                for p in paths(doc, p).map_err(fail)? {
-                    let steps = doc.resolve(&p).map_err(fail)?;
-                    doc.set(&steps, v.clone()).map_err(fail)?;
+                let picked = expand_filter(doc, p).map_err(fail)?;
+                let many = picked.as_ref().map_or(1, Vec::len);
+                let mut olds = Vec::new();
+                for q in picked.unwrap_or_else(|| vec![p.clone()]) {
+                    let steps = doc.resolve(&q).map_err(fail)?;
+                    let shown = display_in(doc, &steps);
+                    let old = doc.set(&steps, v.clone()).map_err(fail)?;
+                    olds.push((shown, old));
+                }
+                // A number shows on screen; an expression may not change what is there.
+                let wordy = |x: &Option<Value>| x.as_ref().is_some_and(Value::is_string);
+                if v.is_string() || olds.iter().any(|(_, o)| wordy(o)) {
+                    let new = raw_str(Some(v));
+                    let differ: Vec<_> =
+                        olds.iter().filter(|(_, o)| o.as_ref() != Some(v)).collect();
+                    if many > 1 && !differ.is_empty() {
+                        done.exprs
+                            .push(format!("{p} = {new} ({} of {many})", differ.len()));
+                    } else {
+                        for (shown, old) in differ {
+                            let was = match old {
+                                Some(o) => format!(" (was {})", raw_str(Some(o))),
+                                None => " (new)".into(),
+                            };
+                            done.exprs.push(format!("{shown} = {new}{was}"));
+                        }
+                    }
                 }
             }
             Edit::Add(p, v) => {
-                if expand_cue_filter(doc, p).map_err(fail)?.is_some() {
-                    return Err(fail(
-                        "a cue filter picks cues to set or remove; add to `cues`".into(),
-                    ));
-                }
-                let steps = doc.resolve(p).map_err(fail)?;
+                let steps = match expand_filter(doc, p).map_err(fail)? {
+                    Some(paths) if paths.len() == 1 => doc.resolve(&paths[0]).map_err(fail)?,
+                    Some(paths) => {
+                        return Err(fail(format!(
+                            "`{p}` picks {} items; add appends to a list, or inserts before the one item a path names",
+                            paths.len()
+                        )));
+                    }
+                    None => doc.resolve(p).map_err(fail)?,
+                };
+                let item = match steps.last() {
+                    Some(Step::Index(_)) => steps.clone(),
+                    _ => {
+                        let len = doc
+                            .get(&steps)
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        let mut s = steps.clone();
+                        s.push(Step::Index(len));
+                        s
+                    }
+                };
                 doc.insert(&steps, v.clone()).map_err(fail)?;
+                let parent = match steps.last() {
+                    Some(Step::Key(k)) => k.as_str(),
+                    _ => "",
+                };
+                expressions_in(v, &display_in(doc, &item), parent, &mut done.exprs);
             }
             Edit::Rm(p) => {
-                for p in paths(doc, p).map_err(fail)? {
-                    let steps = doc.resolve(&p).map_err(fail)?;
+                let picked = expand_filter(doc, p).map_err(fail)?;
+                for q in picked.unwrap_or_else(|| vec![p.clone()]) {
+                    let steps = doc.resolve(&q).map_err(fail)?;
                     doc.remove(&steps).map_err(fail)?;
                 }
             }
             Edit::Shift(t0, by) => {
-                let n = shift_root(&mut doc.root, *t0, *by);
-                notes.push(format!(
-                    "shift {} by {}: {} shot starts, {} cue and action times, {} time expressions{} moved",
-                    num(*t0),
-                    num(*by),
-                    n[0],
-                    n[1],
-                    n[2],
-                    if n[3] > 0 { ", and the duration" } else { "" }
-                ));
+                let moved = shift_root(&mut doc.root, *t0, *by);
+                done.notes.extend(moved.lines(*t0, *by));
             }
         }
         doc.sort_shots();
     }
-    Ok(notes)
+    Ok(done)
 }
 
 struct WriteOpts {
@@ -1252,6 +1648,7 @@ struct WriteOpts {
     force: bool,
 }
 
+/// `--dry` and `--force` anywhere; a bare `--` is dropped, so `-- -0.5` reads as a number.
 fn split_flags(args: &[String]) -> (Vec<String>, WriteOpts) {
     let mut opts = WriteOpts {
         dry: false,
@@ -1268,6 +1665,7 @@ fn split_flags(args: &[String]) -> (Vec<String>, WriteOpts) {
                 opts.force = true;
                 false
             }
+            "--" => false,
             _ => true,
         })
         .cloned()
@@ -1275,19 +1673,22 @@ fn split_flags(args: &[String]) -> (Vec<String>, WriteOpts) {
     (rest, opts)
 }
 
+/// What reports have already said about a film, kept beside its last clean copy, so a note
+/// that holds for the whole film is said once.
+fn said_path(path: &str) -> PathBuf {
+    last_clean(path).with_extension("said")
+}
+
 /// Apply, load, check against the film as it was, and write only if nothing new broke.
 fn commit(path: &str, loaded: Loaded, edits: &[Edit], opts: &WriteOpts) -> Res {
-    let mut doc = loaded.doc;
-    let notes =
+    let mut doc = Doc {
+        root: loaded.doc.root.clone(),
+    };
+    let applied =
         apply_edits(&mut doc, edits).map_err(|e| format!("refused, nothing written: {e}"))?;
     let text = doc.text();
-    let before = loaded
-        .film
-        .as_ref()
-        .map(|f| check(f, None))
-        .unwrap_or_default();
     let before: Vec<String> = match &loaded.film {
-        Ok(_) => before.iter().map(ToString::to_string).collect(),
+        Ok(f) => check(f, None).iter().map(ToString::to_string).collect(),
         Err(e) => vec![e.clone()],
     };
     let (after_film, after) = match Film::from_json(&text) {
@@ -1312,31 +1713,76 @@ fn commit(path: &str, loaded: Loaded, edits: &[Edit], opts: &WriteOpts) -> Res {
         out.push_str("dry run, nothing written\n");
     } else {
         std::fs::write(path, &text).map_err(|e| format!("{path}: {e}"))?;
-        let _ = writeln!(out, "wrote {}", file_name(path));
+        writeln!(out, "wrote {}", file_name(path)).unwrap();
     }
-    for n in notes {
-        let _ = writeln!(out, "  {n}");
+    for n in &applied.notes {
+        writeln!(out, "  {n}").unwrap();
     }
-    // A lone shift says why anything did not simply move with it.
-    if let ([Edit::Shift(t0, by)], Ok(a), Some(b)) = (edits, &loaded.film, &after_film) {
-        for l in shift_report(a, b, &doc.root, *t0, *by) {
-            let _ = writeln!(out, "  {l}");
+    const SHOWN: usize = 8;
+    for e in applied.exprs.iter().take(SHOWN) {
+        writeln!(out, "  written: {e}").unwrap();
+    }
+    if applied.exprs.len() > SHOWN {
+        writeln!(
+            out,
+            "  ... and {} more expressions written",
+            applied.exprs.len() - SHOWN
+        )
+        .unwrap();
+    }
+    let lone_shift = match edits {
+        [Edit::Shift(t0, by)] => Some((*t0, *by)),
+        _ => None,
+    };
+    match (&loaded.film, &after_film, lone_shift) {
+        // A lone shift says what did not simply move with it; the rest moved as listed.
+        (Ok(a), Some(b), Some((t0, by))) => {
+            let (always, notes) = shift_report(a, b, &doc.root, t0, by);
+            for l in always {
+                writeln!(out, "  {l}").unwrap();
+            }
+            let said = std::fs::read_to_string(said_path(path)).unwrap_or_default();
+            let mut fresh = String::new();
+            let mut repeats = 0;
+            for block in notes {
+                // What is computed from the readers depends on the shift; the readers do not.
+                let known = block
+                    .iter()
+                    .filter(|l| !l.starts_with(DERIVED))
+                    .all(|l| said.lines().any(|s| s == l));
+                if known {
+                    repeats += 1;
+                    continue;
+                }
+                for l in block {
+                    writeln!(out, "  {l}").unwrap();
+                    writeln!(fresh, "{l}").unwrap();
+                }
+            }
+            if repeats > 0 {
+                out.push_str("  (what reads t is as reported before)\n");
+            }
+            if !fresh.is_empty() {
+                let file = said_path(path);
+                if let Some(dir) = file.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(file, format!("{said}{fresh}"));
+            }
         }
-    }
-    match (&loaded.film, &after_film) {
-        (Ok(a), Some(b)) => match effect(a, b, 10) {
+        (Ok(a), Some(b), None) => match effect((a, &loaded.doc.root), (b, &doc.root), 10) {
             Ok(lines) => {
                 if lines.is_empty() && text != loaded.text {
-                    out.push_str("no on-screen change\n");
+                    out.push_str("  no on-screen change\n");
                 }
                 for l in lines {
-                    let _ = writeln!(out, "  {l}");
+                    writeln!(out, "  {l}").unwrap();
                 }
             }
             // A film with problems cannot be played through; that must not fail the write.
             Err(_) => out.push_str("  (on-screen changes show once the film checks clean)\n"),
         },
-        (Err(_), Some(_)) => out.push_str("the film loads now\n"),
+        (Err(_), Some(_), _) => out.push_str("the film loads now\n"),
         _ => {}
     }
     if after.is_empty() {
@@ -1345,12 +1791,12 @@ fn commit(path: &str, loaded: Loaded, edits: &[Edit], opts: &WriteOpts) -> Res {
             remember_clean(path, &text);
         }
     } else {
-        let _ = write!(out, "check: {} problem(s)", after.len());
+        write!(out, "check: {} problem(s)", after.len()).unwrap();
         if new.is_empty() {
             out.push_str(", none new");
         }
         for p in after.iter().take(5) {
-            let _ = write!(out, "\n  {p}");
+            write!(out, "\n  {p}").unwrap();
         }
     }
     say(out);
@@ -1370,18 +1816,11 @@ fn file_name(path: &str) -> String {
 fn apply_cmd(args: &[String]) -> Res {
     let (args, opts) = split_flags(args);
     let [path, ops, ..] = args.as_slice() else {
-        return Err("usage: apply <film> '<ops>' (ops: one op or a list; `-` reads stdin)".into());
+        return Err(format!(
+            "usage: apply <film> <ops> [--dry] [--force]   (one op or a list, inline, @file or - for stdin)\n{OPS_HELP}"
+        ));
     };
-    let src = if ops == "-" {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| e.to_string())?;
-        s
-    } else if let Some(file) = ops.strip_prefix('@') {
-        std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?
-    } else {
-        ops.clone()
-    };
-    let edits = parse_ops(&src)?;
+    let edits = parse_ops(&read_arg(ops)?)?;
     let loaded = load(path)?;
     commit(path, loaded, &edits, &opts)
 }
@@ -1405,18 +1844,13 @@ fn parse_ops(src: &str) -> Result<Vec<Edit>, String> {
         .iter()
         .enumerate()
         .map(|(n, v)| {
-            parse_op(v).map_err(|e| {
-                format!(
-                    "op {} {}: {e}\nops: {{\"set\":path,\"value\":v}} {{\"add\":path,\"value\":v}} {{\"rm\":path}}",
-                    n + 1,
-                    compact(v)
-                )
-            })
+            parse_op(v).map_err(|e| format!("op {} {}: {e}\n{OPS_HELP}", n + 1, compact(v)))
         })
         .collect()
 }
 
 fn parse_op(v: &Value) -> Result<Edit, String> {
+    const KEYS: [&str; 6] = ["set", "add", "rm", "value", "shift", "by"];
     let m = v.as_object().ok_or("an op is an object")?;
     let path = |k: &str| -> Result<String, String> {
         m.get(k)
@@ -1430,11 +1864,8 @@ fn parse_op(v: &Value) -> Result<Edit, String> {
             .ok_or("missing \"value\"".to_string())
     };
     for k in m.keys() {
-        if !["set", "add", "rm", "value", "shift", "by"].contains(&k.as_str()) {
-            return Err(format!(
-                "unknown key `{k}`{}",
-                suggest(k, ["set", "add", "rm", "value", "shift", "by"])
-            ));
+        if !KEYS.contains(&k.as_str()) {
+            return Err(format!("unknown key `{k}`{}", suggest(k, KEYS)));
         }
     }
     if let Some(t0) = m.get("shift") {
@@ -1451,602 +1882,8 @@ fn parse_op(v: &Value) -> Result<Edit, String> {
     } else if m.contains_key("rm") {
         Ok(Edit::Rm(path("rm")?))
     } else {
-        Err("no `set`, `add` or `rm`".into())
+        Err("no `set`, `add`, `rm` or `shift`".into())
     }
-}
-// ---------------------------------------------------------------- verbs
-
-#[derive(Clone, Copy, PartialEq)]
-enum Where<'a> {
-    Film,
-    Base,
-    Mod,
-    Defs,
-    Pose(&'a str),
-    Shot(&'a str),
-    ShotDefs(&'a str),
-    Param(&'a str),
-    Cue(&'a str),
-    Action(&'a str),
-    Title(&'a str, &'a str),
-}
-
-const WHERE_HELP: &str = "where: film base mod def pose:NAME shot:ID shot:ID:def param:NAME cue:N action:N|ID title:SHOT:N";
-
-fn parse_where(s: &str) -> Result<Where<'_>, String> {
-    let parts: Vec<&str> = s.split(':').collect();
-    Ok(match parts.as_slice() {
-        ["film"] => Where::Film,
-        ["base"] => Where::Base,
-        ["mod" | "modifiers"] => Where::Mod,
-        ["def" | "defs"] => Where::Defs,
-        ["pose", n] => Where::Pose(n),
-        ["shot", n] => Where::Shot(n),
-        ["shot", n, "def" | "defs"] => Where::ShotDefs(n),
-        ["param", n] => Where::Param(n),
-        ["cue", n] => Where::Cue(n),
-        ["action", n] => Where::Action(n),
-        ["title", shot, n] => Where::Title(shot, n),
-        _ => return Err(format!("`{s}` is not a place. {WHERE_HELP}")),
-    })
-}
-
-fn where_path(w: Where) -> String {
-    match w {
-        Where::Film => String::new(),
-        Where::Base => "base".into(),
-        Where::Mod => "modifiers".into(),
-        Where::Defs => "defs".into(),
-        Where::Pose(n) => format!("poses[\"{n}\"]"),
-        Where::Shot(n) => format!("shots[\"{n}\"]"),
-        Where::ShotDefs(n) => format!("shots[\"{n}\"].defs"),
-        Where::Param(n) => format!("params[\"{n}\"]"),
-        Where::Cue(n) => format!("cues.{n}"),
-        Where::Action(n) => format!("script.actions[\"{n}\"]"),
-        Where::Title(s, n) => format!("shots[\"{s}\"].titles.{n}"),
-    }
-}
-
-fn join(base: &str, key: &str) -> String {
-    let k = format!("[\"{key}\"]");
-    if base.is_empty() {
-        k
-    } else {
-        format!("{base}{k}")
-    }
-}
-
-const STRING_KEYS: &[&str] = &[
-    "id", "name", "pose", "from", "extends", "label", "unit", "track", "note", "text", "style",
-    "do", "target", "key", "url", "title", "hash",
-];
-
-fn is_field(k: &str) -> bool {
-    SCALARS.contains(&k) || VECTORS.contains(&k)
-}
-
-fn field_hint(k: &str, keys: &[&str]) -> String {
-    let all = keys
-        .iter()
-        .copied()
-        .chain(SCALARS.iter().copied())
-        .chain(VECTORS.iter().copied());
-    suggest(k, all)
-}
-
-fn typed(w: Where, key: &str, raw: &str) -> Value {
-    let stringy = STRING_KEYS.contains(&key) || (key == "to" && matches!(w, Where::Shot(_)));
-    if stringy {
-        Value::String(raw.to_string())
-    } else {
-        cli_value(raw)
-    }
-}
-
-fn split_kv(arg: &str) -> Result<(&str, &str), String> {
-    arg.split_once('=')
-        .ok_or_else(|| format!("`{arg}` is not key=value"))
-}
-
-/// The document path for `key` at `w`, and any edits needed first (turning a held pose
-/// into a move).
-fn key_path(doc: &Doc, w: Where, key: &str) -> Result<(String, Vec<Edit>), String> {
-    let base = where_path(w);
-    let mut pre = Vec::new();
-    let path = match w {
-        Where::Film => {
-            const K: &[&str] = &["id", "title", "duration"];
-            if !K.contains(&key) {
-                return Err(format!(
-                    "film keys: id, title, duration{}",
-                    suggest(key, K.iter().copied())
-                ));
-            }
-            key.to_string()
-        }
-        Where::Base | Where::Mod => {
-            if !is_field(key) {
-                return Err(format!(
-                    "`{key}` is not a frame state field{}",
-                    field_hint(key, &[])
-                ));
-            }
-            join(&base, key)
-        }
-        Where::Pose(_) => {
-            if !is_field(key) && key != "extends" {
-                return Err(format!(
-                    "pose keys: extends or a frame state field{}",
-                    field_hint(key, &["extends"])
-                ));
-            }
-            join(&base, key)
-        }
-        Where::Defs | Where::ShotDefs(_) => join(&base, key),
-        Where::Shot(id) => {
-            const K: &[&str] = &["start", "name", "pose", "from", "to", "k"];
-            match key {
-                "start" | "name" | "pose" => join(&base, key),
-                "from" | "to" | "k" => {
-                    let steps = doc.resolve(&base)?;
-                    let shot = doc.get(&steps);
-                    if let Some(pose) = shot.and_then(|s| s.get("pose")).and_then(Value::as_str) {
-                        pre.push(Edit::Rm(join(&base, "pose")));
-                        pre.push(Edit::Set(
-                            join(&base, "move"),
-                            json!({ "from": pose, "to": pose, "k": "u" }),
-                        ));
-                    } else if shot.and_then(|s| s.get("move")).is_none() {
-                        return Err(format!(
-                            "shot `{id}` has no move; give from=, to= and k= together, or pose="
-                        ));
-                    }
-                    format!("{base}.move.{key}")
-                }
-                k if is_field(k) => format!("{base}.set[\"{k}\"]"),
-                k => {
-                    return Err(format!(
-                        "shot keys: start, name, pose, from, to, k, or a frame state field to set{}",
-                        field_hint(k, K)
-                    ));
-                }
-            }
-        }
-        Where::Param(_) => {
-            const K: &[&str] = &["value", "min", "max", "step", "label", "unit"];
-            if !K.contains(&key) {
-                return Err(format!(
-                    "param keys: value, min, max, step, label, unit{}",
-                    suggest(key, K.iter().copied())
-                ));
-            }
-            join(&base, key)
-        }
-        Where::Cue(_) => {
-            const K: &[&str] = &["at", "track", "gain", "note"];
-            if !K.contains(&key) {
-                return Err(format!(
-                    "cue keys: at, track, gain, note{}",
-                    suggest(key, K.iter().copied())
-                ));
-            }
-            join(&base, key)
-        }
-        Where::Title(..) => {
-            const K: &[&str] = &["text", "opacity", "style"];
-            if !K.contains(&key) {
-                return Err(format!(
-                    "title keys: text, opacity, style{}",
-                    suggest(key, K.iter().copied())
-                ));
-            }
-            join(&base, key)
-        }
-        Where::Action(_) => join(&base, key),
-    };
-    Ok((path, pre))
-}
-
-fn verb_cmd(cmd: &str, args: &[String]) -> Res {
-    let (args, opts) = split_flags(args);
-    let (path, rest) = film_arg(&args)?;
-    let loaded = load(path)?;
-    let edits = verb_edits(&loaded.doc, cmd, rest)?;
-    commit(path, loaded, &edits, &opts)
-}
-
-/// The indexes of the cues a filter like `track=ticks,gain=0.9` or `at=15..18` picks.
-/// `at` compares resolved times; other keys compare the value as written.
-fn match_cues(doc: &Doc, filter: &str) -> Result<Vec<usize>, String> {
-    let film = Film::from_json(&doc.text()).map_err(|p| format!("the film does not load: {p}"))?;
-    let (times, _) = timings(&film, &params_of(&film), &lenient()).map_err(|p| p.to_string())?;
-    let raw = doc
-        .root
-        .get("cues")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let mut tests = Vec::new();
-    for kv in filter.split(',').filter(|s| !s.trim().is_empty()) {
-        let (k, v) = split_kv(kv.trim())?;
-        if !["at", "track", "gain", "note"].contains(&k) {
-            return Err(format!(
-                "cues can be picked by at, track, gain or note{}",
-                suggest(k, ["at", "track", "gain", "note"])
-            ));
-        }
-        tests.push((k.to_string(), v.to_string()));
-    }
-    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
-    let picked: Vec<usize> = (0..raw.len().min(times.len()))
-        .filter(|&i| {
-            tests.iter().all(|(k, v)| {
-                if k == "at" {
-                    return match v.split_once("..") {
-                        Some((a, b)) => match (a.parse::<f64>(), b.parse::<f64>()) {
-                            (Ok(a), Ok(b)) => times[i] >= a - 1e-6 && times[i] <= b + 1e-6,
-                            _ => false,
-                        },
-                        None => v.parse().is_ok_and(|x: f64| close(x, times[i])),
-                    };
-                }
-                match (raw[i].get(k), v.parse::<f64>()) {
-                    (Some(Value::Number(n)), Ok(x)) => n.as_f64().is_some_and(|n| close(n, x)),
-                    (Some(Value::String(s)), _) => s == v,
-                    _ => false,
-                }
-            })
-        })
-        .collect();
-    if picked.is_empty() {
-        return Err(format!("no cue matches `{filter}`"));
-    }
-    Ok(picked)
-}
-
-fn verb_edits(doc: &Doc, cmd: &str, rest: &[String]) -> Result<Vec<Edit>, String> {
-    // `cues:FILTER` is the same edit at every matching cue.
-    if let Some((w, tail)) = rest.split_first()
-        && let Some(filter) = w.strip_prefix("cues:")
-        && cmd != "add"
-    {
-        let mut picked = match_cues(doc, filter)?;
-        if cmd == "rm" {
-            picked.reverse();
-        }
-        let mut edits = Vec::new();
-        for i in picked {
-            let mut args = vec![format!("cue:{i}")];
-            args.extend(tail.iter().cloned());
-            edits.extend(verb_edits(doc, cmd, &args)?);
-        }
-        return Ok(edits);
-    }
-    let mut edits = Vec::new();
-    match cmd {
-        "set" => {
-            let (w, kvs) = rest.split_first().ok_or(format!(
-                "usage: set <film> <where> key=value... ({WHERE_HELP})"
-            ))?;
-            let w = parse_where(w)?;
-            if kvs.is_empty() {
-                return Err("set needs at least one key=value".into());
-            }
-            let mut converted = false;
-            for kv in kvs {
-                let (k, v) = split_kv(kv)?;
-                let (p, pre) = key_path(doc, w, k)?;
-                if !converted {
-                    converted = !pre.is_empty();
-                    edits.extend(pre);
-                }
-                // Holding a pose replaces the shot's move.
-                if k == "pose"
-                    && matches!(w, Where::Shot(_))
-                    && doc
-                        .resolve(&where_path(w))
-                        .ok()
-                        .and_then(|s| doc.get(&s).cloned())
-                        .is_some_and(|s| s.get("move").is_some())
-                {
-                    edits.push(Edit::Rm(format!("{}.move", where_path(w))));
-                }
-                edits.push(Edit::Set(p, typed(w, k, v)));
-            }
-        }
-        "unset" => {
-            let (w, keys) = rest
-                .split_first()
-                .ok_or(format!("usage: unset <film> <where> key... ({WHERE_HELP})"))?;
-            let w = parse_where(w)?;
-            for k in keys {
-                let (p, _) = key_path(doc, w, k)?;
-                edits.push(Edit::Rm(p));
-            }
-        }
-        "rm" => {
-            let [w] = rest else {
-                return Err(format!("usage: rm <film> <where> ({WHERE_HELP})"));
-            };
-            let w = parse_where(w)?;
-            if matches!(w, Where::Film | Where::Base) {
-                return Err("cannot remove the film or its base".into());
-            }
-            edits.push(Edit::Rm(where_path(w)));
-        }
-        "add" => {
-            let (kind, rest) = rest
-                .split_first()
-                .ok_or("usage: add <film> shot|pose|param|cue|title|action [name] key=value...")?;
-            let named = |rest: &[String]| -> Result<(String, Vec<String>), String> {
-                match rest.split_first() {
-                    Some((n, kvs)) if !n.contains('=') => Ok((n.clone(), kvs.to_vec())),
-                    _ => Err(format!("add {kind} needs a name first")),
-                }
-            };
-            match kind.as_str() {
-                "shot" => {
-                    let (id, kvs) = named(rest)?;
-                    let mut shot = Map::new();
-                    shot.insert("id".into(), Value::String(id.clone()));
-                    let mut mv = Map::new();
-                    let mut set = Map::new();
-                    for kv in &kvs {
-                        let (k, v) = split_kv(kv)?;
-                        let w = Where::Shot(&id);
-                        match k {
-                            "start" | "name" | "pose" => {
-                                shot.insert(k.into(), typed(w, k, v));
-                            }
-                            "from" | "to" | "k" => {
-                                mv.insert(k.into(), typed(w, k, v));
-                            }
-                            k if is_field(k) => {
-                                set.insert(k.into(), cli_value(v));
-                            }
-                            k => {
-                                return Err(format!(
-                                    "shot keys: start, name, pose, from, to, k, or a frame state field{}",
-                                    field_hint(k, &["start", "name", "pose", "from", "to", "k"])
-                                ));
-                            }
-                        }
-                    }
-                    if !shot.contains_key("start") {
-                        return Err("add shot needs start=".into());
-                    }
-                    if !mv.is_empty() {
-                        if mv.len() != 3 {
-                            return Err("a move needs from=, to= and k=".into());
-                        }
-                        shot.insert("move".into(), Value::Object(mv));
-                    }
-                    if !set.is_empty() {
-                        shot.insert("set".into(), Value::Object(set));
-                    }
-                    edits.push(Edit::Add("shots".into(), Value::Object(shot)));
-                }
-                "pose" => {
-                    let (name, kvs) = named(rest)?;
-                    if doc.root.get("poses").and_then(|p| p.get(&name)).is_some() {
-                        return Err(format!("pose `{name}` exists; use set pose:{name}"));
-                    }
-                    let mut pose = Map::new();
-                    for kv in &kvs {
-                        let (k, v) = split_kv(kv)?;
-                        if !is_field(k) && k != "extends" {
-                            return Err(format!(
-                                "pose keys: extends or a frame state field{}",
-                                field_hint(k, &["extends"])
-                            ));
-                        }
-                        pose.insert(k.into(), typed(Where::Pose(&name), k, v));
-                    }
-                    edits.push(Edit::Set(format!("poses[\"{name}\"]"), Value::Object(pose)));
-                }
-                "param" => {
-                    let (name, kvs) = named(rest)?;
-                    let mut p = Map::new();
-                    for kv in &kvs {
-                        let (k, v) = split_kv(kv)?;
-                        key_path(doc, Where::Param(&name), k)?;
-                        p.insert(k.into(), typed(Where::Param(&name), k, v));
-                    }
-                    for k in ["value", "min", "max"] {
-                        if !p.contains_key(k) {
-                            return Err(format!(
-                                "add param needs value=, min= and max= (missing {k}=)"
-                            ));
-                        }
-                    }
-                    edits.push(Edit::Set(format!("params[\"{name}\"]"), Value::Object(p)));
-                }
-                "cue" => {
-                    let mut c = Map::new();
-                    let mut series = [None; 3];
-                    for kv in rest {
-                        let (k, v) = split_kv(kv)?;
-                        if let Some(n) = ["from", "to", "every"].iter().position(|x| *x == k) {
-                            let x: f64 = v
-                                .parse()
-                                .map_err(|_| format!("{k}= takes a number of seconds"))?;
-                            series[n] = Some(x);
-                            continue;
-                        }
-                        key_path(doc, Where::Cue("0"), k)?;
-                        c.insert(k.into(), typed(Where::Cue("0"), k, v));
-                    }
-                    if series.iter().any(Option::is_some) {
-                        let [Some(from), Some(to), Some(every)] = series else {
-                            return Err("a cue series needs from=, to= and every=".into());
-                        };
-                        if every <= 0.0 || to < from || c.contains_key("at") {
-                            return Err("a cue series runs from= to= (inclusive) every= seconds, without at=".into());
-                        }
-                        if !c.contains_key("track") {
-                            return Err(format!(
-                                "add cue needs track= (tracks: {})",
-                                TRACKS.join(", ")
-                            ));
-                        }
-                        let n = ((to - from) / every + 1e-6).floor() as usize;
-                        for i in 0..=n {
-                            let at = ((from + every * i as f64) * 1e6).round() / 1e6;
-                            let mut cue = Map::new();
-                            cue.insert("at".into(), json!(at));
-                            cue.extend(c.clone());
-                            edits.push(Edit::Add("cues".into(), Value::Object(cue)));
-                        }
-                        return Ok(edits);
-                    }
-                    if !c.contains_key("at") || !c.contains_key("track") {
-                        return Err(format!(
-                            "add cue needs at= and track= (tracks: {})",
-                            TRACKS.join(", ")
-                        ));
-                    }
-                    edits.push(Edit::Add("cues".into(), Value::Object(c)));
-                }
-                "title" => {
-                    let (shot, kvs) = named(rest)?;
-                    let mut t = Map::new();
-                    for kv in &kvs {
-                        let (k, v) = split_kv(kv)?;
-                        key_path(doc, Where::Title(&shot, "0"), k)?;
-                        t.insert(k.into(), typed(Where::Title(&shot, "0"), k, v));
-                    }
-                    for k in ["text", "opacity", "style"] {
-                        if !t.contains_key(k) {
-                            return Err(format!(
-                                "add title needs text=, opacity= and style= (styles: {})",
-                                TITLE_STYLES.join(", ")
-                            ));
-                        }
-                    }
-                    edits.push(Edit::Add(
-                        format!("shots[\"{shot}\"].titles"),
-                        Value::Object(t),
-                    ));
-                }
-                "action" => {
-                    let mut a = Map::new();
-                    for kv in rest {
-                        let (k, v) = split_kv(kv)?;
-                        a.insert(k.into(), typed(Where::Action("0"), k, v));
-                    }
-                    if !a.contains_key("at") || !a.contains_key("do") {
-                        return Err(
-                            "add action needs at= and do= (pointer, click, type, key, capture, scroll, navigate)"
-                                .into(),
-                        );
-                    }
-                    edits.push(Edit::Add("script.actions".into(), Value::Object(a)));
-                }
-                other => {
-                    return Err(format!(
-                        "cannot add `{other}`{}; add shot|pose|param|cue|title|action",
-                        suggest(other, ["shot", "pose", "param", "cue", "title", "action"])
-                    ));
-                }
-            }
-        }
-        _ => unreachable!(),
-    }
-    Ok(edits)
-}
-
-// ---------------------------------------------------------------- batches
-
-/// Split a line like a shell would: spaces separate, quotes group.
-fn words(line: &str) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote = None;
-    let mut any = false;
-    for c in line.chars() {
-        match (quote, c) {
-            (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
-            (None, '"' | '\'') => {
-                quote = Some(c);
-                any = true;
-            }
-            (None, c) if c.is_whitespace() => {
-                if any || !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                    any = false;
-                }
-            }
-            (None, c) => cur.push(c),
-        }
-    }
-    if quote.is_some() {
-        return Err(format!("unclosed quote in `{line}`"));
-    }
-    if any || !cur.is_empty() {
-        out.push(cur);
-    }
-    Ok(out)
-}
-
-/// `batch <film> <lines>`: verb commands without the film, one per line, applied together.
-fn batch_cmd(args: &[String]) -> Res {
-    let (args, opts) = split_flags(args);
-    let [path, src, ..] = args.as_slice() else {
-        return Err(
-            "usage: batch <film> '<lines>' | @file | -   (one verb command per line, without the film)"
-                .into(),
-        );
-    };
-    let text = read_arg(src)?;
-    let loaded = load(path)?;
-    let mut doc = Doc {
-        root: loaded.doc.root.clone(),
-    };
-    let mut edits = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let w = words(line)?;
-        let Some((cmd, rest)) = w.split_first() else {
-            continue;
-        };
-        if !["set", "unset", "add", "rm", "shift"].contains(&cmd.as_str()) {
-            return Err(format!(
-                "line {}: `{cmd}` is not set, unset, add, rm or shift; nothing written",
-                n + 1
-            ));
-        }
-        // Each line sees the lines before it, so a later line can name what an earlier added.
-        let these = if cmd == "shift" {
-            match rest {
-                [t0, by] => match (t0.parse::<f64>(), by.parse::<f64>()) {
-                    (Ok(t0), Ok(by)) => vec![Edit::Shift(t0, by)],
-                    _ => {
-                        return Err(format!(
-                            "line {}: shift <t> <seconds>; nothing written",
-                            n + 1
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(format!(
-                        "line {}: shift <t> <seconds>; nothing written",
-                        n + 1
-                    ));
-                }
-            }
-        } else {
-            verb_edits(&doc, cmd, rest)
-                .map_err(|e| format!("line {} ({line}): {e}; nothing written", n + 1))?
-        };
-        apply_edits(&mut doc, &these)
-            .map_err(|e| format!("line {} ({line}): {e}; nothing written", n + 1))?;
-        edits.extend(these);
-    }
-    commit(path, loaded, &edits, &opts)
 }
 
 fn read_arg(src: &str) -> Result<String, String> {
@@ -2154,40 +1991,128 @@ fn reads_free_t(src: &str) -> bool {
     uses > shift_literals(src, f64::INFINITY, 0.0).1 + relative
 }
 
-fn shift_value(v: &mut Value, t0: f64, by: f64, count: &mut usize) {
+/// Shift the literal times inside expressions; each one changed is `path = new`.
+fn shift_value(v: &mut Value, at: &str, t0: f64, by: f64, out: &mut Vec<String>) {
     match v {
         Value::String(s) => {
             let (next, _) = shift_literals(s, t0, by);
             if next != *s {
+                out.push(format!("{at} = {next}"));
                 *s = next;
-                *count += 1;
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| shift_value(x, t0, by, count)),
-        Value::Object(m) => m.values_mut().for_each(|x| shift_value(x, t0, by, count)),
+        Value::Array(a) => {
+            for (i, x) in a.iter_mut().enumerate() {
+                let here = match x.get("id").and_then(Value::as_str) {
+                    Some(id) => join(at, id),
+                    None => format!("{at}[{i}]"),
+                };
+                shift_value(x, &here, t0, by, out);
+            }
+        }
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                shift_value(x, &join(at, k), t0, by, out);
+            }
+        }
         _ => {}
     }
 }
 
-/// Move everything at or after `t0` by `by` seconds: shot starts, literal cue and action
-/// times, the duration, and literal times in time expressions. Returns how many of each
-/// moved: shot starts, cue and action times, expressions, and the duration.
-fn shift_root(root: &mut Value, t0: f64, by: f64) -> [usize; 4] {
-    let bump = |v: &mut Value, n: &mut usize| {
-        if let Some(x) = v.as_f64().filter(|x| *x >= t0 - 1e-9) {
-            *v = json!(((x + by) * 1e6).round() / 1e6);
-            *n += 1;
+/// An action as a shift report names it: its kind and its id or target.
+fn action_name(item: &Value) -> String {
+    let kind = raw_str(item.get("do"));
+    let tell = ["id", "target", "key", "hash", "url"]
+        .iter()
+        .find_map(|k| item.get(*k).and_then(Value::as_str));
+    match tell {
+        Some(t) => format!("{kind} {t}"),
+        None => kind,
+    }
+}
+
+/// What a shift moved, by its old times.
+#[derive(Default)]
+struct Shifted {
+    shots: Vec<(String, f64)>,
+    cues: Vec<f64>,
+    actions: Vec<(String, f64)>,
+    /// `path = new expression`.
+    exprs: Vec<String>,
+    duration: Option<f64>,
+}
+
+impl Shifted {
+    /// A few lines: each shot start, the cue and action times as they are now, and each
+    /// expression it rewrote.
+    fn lines(&self, t0: f64, by: f64) -> Vec<String> {
+        let sign = if by < 0.0 { "" } else { "+" };
+        let mut out = vec![format!("shift {} by {sign}{}:", num(t0), num(by))];
+        if !self.shots.is_empty() {
+            let items: Vec<String> = self
+                .shots
+                .iter()
+                .map(|(id, s)| format!("{id} {}→{}", num(*s), num(s + by)))
+                .collect();
+            out.push(format!("  shot starts: {}", items.join(", ")));
         }
+        if !self.cues.is_empty() {
+            let now = self.cues.iter().map(|t| t + by).collect();
+            out.push(format!(
+                "  {} cues written as numbers, now at {}",
+                self.cues.len(),
+                times_text(now)
+            ));
+        }
+        if !self.actions.is_empty() {
+            let items: Vec<String> = self
+                .actions
+                .iter()
+                .map(|(name, t)| format!("{name} {}→{}", num(*t), num(t + by)))
+                .collect();
+            out.push(format!("  actions: {}", items.join(", ")));
+        }
+        const SHOWN: usize = 6;
+        if !self.exprs.is_empty() {
+            let more = self.exprs.len().saturating_sub(SHOWN);
+            out.push(format!(
+                "  time expressions: {}{}",
+                self.exprs[..self.exprs.len().min(SHOWN)].join("; "),
+                if more > 0 {
+                    format!("; and {more} more")
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if let Some(d) = self.duration {
+            out.push(format!("  duration {}→{}", num(d), num(d + by)));
+        }
+        if out.len() == 1 {
+            out[0].push_str(" nothing is written at or after it");
+        }
+        out
+    }
+}
+
+/// Move everything at or after `t0` by `by` seconds: shot starts, literal cue and action
+/// times, the duration, and literal times in time expressions.
+fn shift_root(root: &mut Value, t0: f64, by: f64) -> Shifted {
+    let mut moved = Shifted::default();
+    let bump = |v: &mut Value| -> Option<f64> {
+        let x = v.as_f64().filter(|x| *x >= t0 - 1e-9)?;
+        *v = json!(((x + by) * 1e6).round() / 1e6);
+        Some(x)
     };
-    let (mut shots, mut times, mut exprs, mut dur) = (0, 0, 0, 0);
     for shot in root
         .get_mut("shots")
         .and_then(Value::as_array_mut)
         .into_iter()
         .flatten()
     {
-        if let Some(s) = shot.get_mut("start") {
-            bump(s, &mut shots);
+        let id = raw_str(shot.get("id"));
+        if let Some(x) = shot.get_mut("start").and_then(bump) {
+            moved.shots.push((id, x));
         }
     }
     for item in root
@@ -2196,8 +2121,8 @@ fn shift_root(root: &mut Value, t0: f64, by: f64) -> [usize; 4] {
         .into_iter()
         .flatten()
     {
-        if let Some(at) = item.get_mut("at") {
-            bump(at, &mut times);
+        if let Some(x) = item.get_mut("at").and_then(bump) {
+            moved.cues.push(x);
         }
     }
     for item in root
@@ -2207,27 +2132,14 @@ fn shift_root(root: &mut Value, t0: f64, by: f64) -> [usize; 4] {
         .into_iter()
         .flatten()
     {
-        if let Some(at) = item.get_mut("at") {
-            bump(at, &mut times);
+        let name = action_name(item);
+        if let Some(x) = item.get_mut("at").and_then(bump) {
+            moved.actions.push((name, x));
         }
     }
-    if let Some(d) = root.get_mut("duration") {
-        bump(d, &mut dur);
-    }
-    shift_value(root, t0, by, &mut exprs);
-    [shots, times, exprs, dur]
-}
-
-fn shift_summary(n: [usize; 4], old: &Film, new: &Film) -> String {
-    let duration = if n[3] > 0 {
-        format!("; duration {}→{}", num(old.duration), num(new.duration))
-    } else {
-        String::new()
-    };
-    format!(
-        "moved {} shot starts, {} cue and action times, {} time expressions{duration}; times written as expressions follow what they read",
-        n[0], n[1], n[2]
-    )
+    moved.duration = root.get_mut("duration").and_then(bump);
+    shift_value(root, "", t0, by, &mut moved.exprs);
+    moved
 }
 
 /// Expressions that read `t` outside the calls `shift` moves, with the field each sets
@@ -2298,9 +2210,19 @@ fn t_readers(root: &Value) -> Vec<(String, String, String)> {
     out
 }
 
+const DERIVED: &str = "  and what is computed from them: ";
+
 /// After a shift, compare frames: those after the shift point should be the old frames,
-/// later, and those before it unchanged. Say plainly why anything is not.
-fn shift_report(old: &Film, new: &Film, root: &Value, t0: f64, by: f64) -> Vec<String> {
+/// later, and those before it unchanged. Say plainly why anything is not: first what is
+/// about this shift, then notes about the film as a whole (what reads `t`), in blocks a
+/// caller can say once.
+fn shift_report(
+    old: &Film,
+    new: &Film,
+    root: &Value,
+    t0: f64,
+    by: f64,
+) -> (Vec<String>, Vec<Vec<String>>) {
     let (pa, pb) = (params_of(old), params_of(new));
     let anchors = lenient();
     let mut out = Vec::new();
@@ -2416,26 +2338,23 @@ fn shift_report(old: &Film, new: &Film, root: &Value, t0: f64, by: f64) -> Vec<S
             }
         }
     }
+    let mut notes = Vec::new();
     if !clock.is_empty() {
-        out.push(format!(
-            "{} reads t itself, so it shows film time: {}{} s against the same picture before (its literal times moved)",
-            clock.join(", "),
-            if by < 0.0 { "" } else { "+" },
-            num(by)
-        ));
+        notes.push(vec![format!(
+            "{} reads t itself, so after a shift point it shows film time, not the moved picture's (its literal times moved)",
+            clock.join(", ")
+        )]);
     }
-    if !film_time.is_empty() {
-        out.push(
-            "after the shift point these keep running on film time, because they read t (usually right for slow drift; edit them if a motion must restart):"
-                .into(),
-        );
-        out.extend(film_time.into_iter().map(|l| format!("  {l}")));
-    }
-    if !derived.is_empty() {
-        out.push(format!(
-            "  and what is computed from them: {}",
-            derived.join(", ")
-        ));
+    if !film_time.is_empty() || !derived.is_empty() {
+        let mut block = vec![
+            "after a shift point these keep running on film time, because they read t (usually right for slow drift; edit them if a motion must restart):"
+                .to_string(),
+        ];
+        block.extend(film_time.into_iter().map(|l| format!("  {l}")));
+        if !derived.is_empty() {
+            block.push(format!("{DERIVED}{}", derived.join(", ")));
+        }
+        notes.push(block);
     }
     if !before.is_empty() {
         let straddle: Vec<String> = old
@@ -2467,58 +2386,20 @@ fn shift_report(old: &Film, new: &Film, root: &Value, t0: f64, by: f64) -> Vec<S
             spans.join(", ")
         ));
     }
-    out
+    (out, notes)
 }
 
-/// `shift <film> <t> <seconds>`: everything at or after `t` moves by `seconds`, then it
-/// says what did not simply move with it, and why.
+/// `shift <film> <t> <seconds>`: the shift op on its own.
 fn shift_cmd(args: &[String]) -> Res {
     let (args, opts) = split_flags(args);
     let [path, t0, by, ..] = args.as_slice() else {
-        return Err("usage: shift <film> <t> <seconds> [--dry]".into());
+        return Err("usage: shift <film> <t> <seconds> [--dry] [--force]".into());
     };
     let t0: f64 = t0.parse().map_err(|_| format!("`{t0}` is not a time"))?;
     let by: f64 = by.parse().map_err(|_| format!("`{by}` is not seconds"))?;
     let loaded = load(path)?;
-    let old = need(loaded.film)?;
-    let mut root = loaded.doc.root.clone();
-    let n = shift_root(&mut root, t0, by);
-    let mut doc = Doc { root };
-    doc.sort_shots();
-    let text = doc.text();
-    let new = Film::from_json(&text).map_err(|p| format!("refused, nothing written: {p}"))?;
-    let before: Vec<String> = check(&old, None).iter().map(ToString::to_string).collect();
-    let after: Vec<String> = check(&new, None).iter().map(ToString::to_string).collect();
-    let fresh: Vec<&String> = after.iter().filter(|p| !before.contains(p)).collect();
-    if !fresh.is_empty() && !opts.force {
-        let mut msg = String::from("refused, nothing written:");
-        for p in &fresh {
-            write!(msg, "\n{p}").unwrap();
-        }
-        return Err(msg);
+    if let Err(e) = &loaded.film {
+        return Err(format!("the film does not load: {e}"));
     }
-    let mut out = String::new();
-    if opts.dry {
-        out.push_str("dry run, nothing written\n");
-    } else {
-        std::fs::write(path, &text).map_err(|e| format!("{path}: {e}"))?;
-        writeln!(out, "wrote {}", file_name(path)).unwrap();
-    }
-    writeln!(out, "  {}", shift_summary(n, &old, &new)).unwrap();
-    for l in shift_report(&old, &new, &doc.root, t0, by) {
-        writeln!(out, "  {l}").unwrap();
-    }
-    if after.is_empty() {
-        out.push_str("check: ok");
-        if !opts.dry {
-            remember_clean(path, &text);
-        }
-    } else {
-        write!(out, "check: {} problem(s)", after.len()).unwrap();
-        for p in after.iter().take(5) {
-            write!(out, "\n  {p}").unwrap();
-        }
-    }
-    say(out);
-    Ok(if fresh.is_empty() { 0 } else { 1 })
+    commit(path, loaded, &[Edit::Shift(t0, by)], &opts)
 }

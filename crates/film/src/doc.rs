@@ -394,31 +394,6 @@ fn write_value(v: &Value, indent: usize, used: usize, out: &mut String) {
     out.push(if v.is_object() { '}' } else { ']' });
 }
 
-/// Read a CLI value: a number, `[x, y]` or JSON, else the text itself (an expression).
-pub fn cli_value(s: &str) -> Value {
-    let t = s.trim();
-    if let Ok(n) = t.parse::<f64>()
-        && n.is_finite()
-    {
-        return if n.fract() == 0.0 && n.abs() < 1e15 {
-            Value::from(n as i64)
-        } else {
-            Value::from(n)
-        };
-    }
-    if t.starts_with('[') || t.starts_with('{') || t == "true" || t == "false" {
-        if let Ok(v) = serde_json::from_str::<Value>(t) {
-            return v;
-        }
-        if t.starts_with('[') && t.ends_with(']') {
-            // `[@card.x, 300]`: items are expressions.
-            let items: Vec<Value> = t[1..t.len() - 1].split(',').map(cli_value).collect();
-            return Value::Array(items);
-        }
-    }
-    Value::String(s.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

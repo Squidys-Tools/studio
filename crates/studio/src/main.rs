@@ -4,8 +4,9 @@ fn main() {
         Some("raster") => studio::raster::run(&args[1..]),
         Some("copy") => studio::copy::run(&args[1..]),
         Some("twin") => studio::twin::run(&args[1..]),
+        Some("film") => std::process::exit(film::cli::run(&args[1..])),
         _ => {
-            eprintln!("usage: studio <raster|copy|twin> ...");
+            eprintln!("usage: studio <raster|copy|twin|film> ...");
             std::process::exit(2);
         }
     }

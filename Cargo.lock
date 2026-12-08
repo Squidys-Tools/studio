@@ -2710,6 +2710,7 @@ dependencies = [
  "blitz-net",
  "blitz-paint",
  "blitz-traits",
+ "film",
  "image",
  "peniko",
  "png",
