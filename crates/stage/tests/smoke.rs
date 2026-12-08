@@ -43,6 +43,6 @@ fn warp_renders_final_frame() {
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), 160, 90);
     enc.set_color(png::ColorType::Rgba); enc.set_depth(png::BitDepth::Eight);
     enc.write_header().unwrap().write_image_data(&pixels).unwrap();
-    assert!(pixels.chunks_exact(4).any(|p| p[0] + p[1] + p[2] > 20));
+    assert!(pixels.chunks_exact(4).any(|p| p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() > 20));
     assert!(pixels.chunks_exact(4).all(|p| p[3] == 255));
 }

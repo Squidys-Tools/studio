@@ -187,13 +187,13 @@ fn run_result(args: &[String]) -> Result<(), String> {
         frame_range(args.from, args.to, film.duration)?
     };
     let start = Instant::now();
-    let scratch = Path::new(".scratch/stage");
     let ext = args.out.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let single_png = ext == "png";
     let video = ext == "mp4" || ext == "mov";
     if single_png && args.at.is_none() { return Err("a .png output needs --at".into()); }
 
     let mut twin_generation = None;
+    let mut titles_key = None;
     let mut render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
         let t = frame_index as f64 / FPS as f64;
         let frame = state_at(&film, t, &params, &anchors).map_err(|e| e.to_string())?;
@@ -204,8 +204,12 @@ fn run_result(args: &[String]) -> Result<(), String> {
             stage.set_twin(twin.rgba, twin.width, twin.height).map_err(|e| e.to_string())?;
             twin_generation = Some(twin.generation);
         }
-        let titles = crate::titles::render(&frame.titles, width, height, scratch);
-        stage.set_titles(titles.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
+        let key = crate::titles::key(&frame.titles, width, height);
+        if titles_key.as_ref() != Some(&key) {
+            let titles = crate::titles::render(&frame.titles, width, height);
+            stage.set_titles(titles.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
+            titles_key = Some(key);
+        }
         stage.render_pass(&StageState::from(&frame), args.pass).map_err(|e| e.to_string())
     };
 

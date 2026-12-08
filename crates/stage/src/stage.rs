@@ -149,7 +149,6 @@ struct Targets {
     bloom_eighth_up: Target,
     bloom_out: Target,
     final_u8: Target,
-    depth_texture: ID3D11Texture2D,
     depth_view: ID3D11DepthStencilView,
     readback: ID3D11Texture2D,
 }
@@ -158,7 +157,6 @@ struct Mesh {
     vertices: ID3D11Buffer,
     indices: ID3D11Buffer,
     index_count: u32,
-    geometry: Option<WindowGeometry>,
 }
 
 struct Texture {
@@ -294,12 +292,11 @@ impl Stage {
         let input_layout = create_input_layout(&device, &shaders.scene_vs_source)?;
         let surface_geometry = geometry::create_surface_geometry();
         let window_geometry = geometry::create_window_geometry();
-        let surface = create_mesh(&device, &surface_geometry.0, &surface_geometry.1, None)?;
+        let surface = create_mesh(&device, &surface_geometry.0, &surface_geometry.1)?;
         let window = create_mesh(
             &device,
             &window_geometry.vertices,
             &window_geometry.indices,
-            None,
         )?;
         let targets = create_targets(&device, width, height, msaa)?;
         let scene_cb = create_constant_buffer(&device, 44 * size_of::<f32>())?;
@@ -684,17 +681,20 @@ impl Stage {
     }
 
     unsafe fn draw_mesh(&self, mesh: &Mesh, pixel_shader: &ID3D11PixelShader, _group: Option<usize>) {
-        self.bind_mesh(mesh);
-        self.context.PSSetShader(pixel_shader, None);
-        self.context.DrawIndexed(mesh.index_count, 0, 0);
+        unsafe {
+            self.bind_mesh(mesh);
+            self.context.PSSetShader(pixel_shader, None);
+            self.context.DrawIndexed(mesh.index_count, 0, 0);
+        }
     }
 
     unsafe fn draw_mesh_group(&self, mesh: &Mesh, pixel_shader: &ID3D11PixelShader, group: usize) {
-        self.bind_mesh(mesh);
-        self.context.PSSetShader(pixel_shader, None);
-        let geometry = self.window_geometry();
-        let group = geometry.groups[group];
-        self.context.DrawIndexed(group.count, group.start, 0);
+        let group = self.window_geometry().groups[group];
+        unsafe {
+            self.bind_mesh(mesh);
+            self.context.PSSetShader(pixel_shader, None);
+            self.context.DrawIndexed(group.count, group.start, 0);
+        }
     }
 
     fn run_post_taps(&self, target: Target, input: ID3D11ShaderResourceView, values: [f32; 16]) -> Result<(), StageError> {
@@ -732,16 +732,18 @@ impl Stage {
     }
 
     unsafe fn begin_post(&self, target: &Target, pixel: &ID3D11PixelShader) -> Result<(), StageError> {
-        self.set_viewport(target.width, target.height);
         let rtvs = [target.rtv.clone()];
-        self.context.OMSetRenderTargets(Some(&rtvs), Option::<&ID3D11DepthStencilView>::None);
-        self.context.OMSetDepthStencilState(&self.depth_disabled, 0);
-        self.context.IASetInputLayout(Option::<&ID3D11InputLayout>::None);
-        self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        self.context.VSSetShader(&self.shaders.pass_vs, None);
-        self.context.PSSetShader(pixel, None);
         let samplers = [Some(self.linear_sampler.clone())];
-        self.context.PSSetSamplers(0, Some(&samplers));
+        unsafe {
+            self.set_viewport(target.width, target.height);
+            self.context.OMSetRenderTargets(Some(&rtvs), Option::<&ID3D11DepthStencilView>::None);
+            self.context.OMSetDepthStencilState(&self.depth_disabled, 0);
+            self.context.IASetInputLayout(Option::<&ID3D11InputLayout>::None);
+            self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.context.VSSetShader(&self.shaders.pass_vs, None);
+            self.context.PSSetShader(pixel, None);
+            self.context.PSSetSamplers(0, Some(&samplers));
+        }
         Ok(())
     }
 
@@ -891,7 +893,7 @@ fn create_constant_buffer(device: &ID3D11Device, bytes: usize) -> Result<ID3D11B
     create_buffer(device, align16(bytes), D3D11_BIND_CONSTANT_BUFFER, None)
 }
 
-fn create_mesh(device: &ID3D11Device, vertices: &[Vertex], indices: &[u32], geometry: Option<WindowGeometry>) -> Result<Mesh, StageError> {
+fn create_mesh(device: &ID3D11Device, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh, StageError> {
     let vertices_buffer = create_buffer(
         device,
         std::mem::size_of_val(vertices),
@@ -908,7 +910,6 @@ fn create_mesh(device: &ID3D11Device, vertices: &[Vertex], indices: &[u32], geom
         vertices: vertices_buffer,
         indices: indices_buffer,
         index_count: indices.len() as u32,
-        geometry,
     })
 }
 
@@ -1002,7 +1003,6 @@ fn create_targets(device: &ID3D11Device, width: u32, height: u32, msaa: u32) -> 
         bloom_eighth_up: create_render_target(device, e.0, e.1, half, 1, true, true)?,
         bloom_out: create_render_target(device, q.0, q.1, half, 1, true, true)?,
         final_u8: create_render_target(device, width, height, u8, 1, true, true)?,
-        depth_texture,
         depth_view: depth_view.ok_or_else(|| StageError("no depth view".into()))?,
         readback: readback.ok_or_else(|| StageError("no readback texture".into()))?,
     })

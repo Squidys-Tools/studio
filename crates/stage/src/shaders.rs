@@ -273,11 +273,16 @@ float4 main(PSIn input) : SV_Target0 {
     float sj = sin(jitter);
     float3 acc = center.rgb;
     float norm = 1.0;
+    // SampleLevel, not Sample: a gradient sample after the early return makes fxc
+    // unroll all the taps, and a 256-tap unroll takes minutes to compile.
+    [loop]
     for (int i = 0; i < TAPS; i++) {
         float4 tap = uTaps[i];
         float2 rt = float2(tap.x * cj - tap.y * sj, tap.x * sj + tap.y * cj);
         float dist = tap.z * radius;
-        float4 s = tScene.Sample(inputSampler, input.uv + rt * radius * uTexel);
+        // The spiral is in GL space (y up); uv runs down.
+        float2 offset = float2(rt.x, -rt.y) * radius * uTexel;
+        float4 s = tScene.SampleLevel(inputSampler, input.uv + offset, 0.0);
         float tapCoc = cocPx(s.a);
         float cover = clamp((abs(tapCoc) - dist) / 1.5, 0.0, 1.0);
         acc += s.rgb * cover;

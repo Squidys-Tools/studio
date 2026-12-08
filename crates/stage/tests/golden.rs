@@ -93,5 +93,5 @@ fn inkling_title_and_focus_invariants() {
     let frame = state_at(&film, t, &params, &Anchors::default()).unwrap();
     assert!(!frame.titles.is_empty());
     let pixels = render_at(&mut stage, &film, t, Pass::Final);
-    assert!(pixels.chunks_exact(4).any(|p| p[0] + p[1] + p[2] > 30));
+    assert!(pixels.chunks_exact(4).any(|p| p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() > 30));
 }
