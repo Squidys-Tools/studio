@@ -21,6 +21,8 @@ pub struct RenderArgs {
     pub size: (u32, u32),
     pub twin: Option<PathBuf>,
     pub audio: Option<PathBuf>,
+    /// Video without a sound track.
+    pub silent: bool,
     pub taps: usize,
     pub warp: bool,
     pub pass: Pass,
@@ -86,7 +88,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
     if args.len() < 2 { return Err("missing film or output".into()); }
     let mut out = RenderArgs {
         film: args[0].clone().into(), out: args[1].clone().into(), from: 0.0, to: None, at: None,
-        size: (3840, 2160), twin: None, audio: None, taps: stage::math::TAPS_FULL,
+        size: (3840, 2160), twin: None, audio: None, silent: false, taps: stage::math::TAPS_FULL,
         warp: false, pass: Pass::Final, params: BTreeMap::new(),
     };
     let mut i = 2;
@@ -111,6 +113,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
             "--audio" => out.audio = Some(value(flag)?.into()),
             "--taps" => out.taps = value(flag)?.parse().map_err(|_| "--taps must be a number")?,
             "--warp" => out.warp = true,
+            "--silent" => out.silent = true,
             "--pass" => out.pass = Pass::parse(&value(flag)?).ok_or("unknown --pass")?,
             "--param" => {
                 let v = value(flag)?;
@@ -200,6 +203,18 @@ fn run_result(args: &[String]) -> Result<(), String> {
         return Err(format!("H.264 needs an even width and height, not {width}x{height}"));
     }
 
+    // Video carries the film's own mix unless --audio names a WAV or --silent drops it.
+    let mut mixed: Option<PathBuf> = None;
+    if video && !args.silent && args.audio.is_none() {
+        let started = Instant::now();
+        let mix = sound::render_film_audio(&film, &params, &twin.anchors()).map_err(|e| e.to_string())?;
+        let path = std::env::temp_dir().join(format!("studio-render-{}.wav", std::process::id()));
+        sound::write_wav(&path, &mix)?;
+        eprintln!("mixed sound in {:.1}s", started.elapsed().as_secs_f64());
+        mixed = Some(path);
+    }
+    let audio = if args.silent { None } else { args.audio.clone().or_else(|| mixed.clone()) };
+
     let mut uploaded: Option<Arc<Vec<u8>>> = None;
     let mut titles_key = None;
     let mut render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
@@ -225,7 +240,7 @@ fn run_result(args: &[String]) -> Result<(), String> {
     if video {
         let plan = EncodePlan {
             width, height, from: args.from, seconds: frames as f64 / FPS as f64, prores: ext == "mov",
-            wav_path: args.audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            wav_path: audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
             out_path: args.out.to_string_lossy().into_owned(),
         };
         let mut child = Command::new("ffmpeg").args(ffmpeg_args(&plan)).stdin(Stdio::piped()).spawn()
@@ -239,6 +254,7 @@ fn run_result(args: &[String]) -> Result<(), String> {
         drop(stdin);
         eprintln!();
         let status = child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
+        if let Some(path) = &mixed { let _ = std::fs::remove_file(path); }
         if !status.success() { return Err(format!("ffmpeg exited with {status}")); }
     } else {
         if !single_png { std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?; }
