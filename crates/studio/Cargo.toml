@@ -24,3 +24,4 @@ style = { version = "0.25.0", package = "stylo" }
 style_traits = { version = "0.25.0", package = "stylo_traits" }
 tokio = { version = "1.42", features = ["rt-multi-thread"] }
 url = "2"
+tiny-skia = "0.12.0"
