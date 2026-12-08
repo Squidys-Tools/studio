@@ -8,6 +8,7 @@ use blitz_dom::{local_name, ns, qual_name, Attribute, LocalName, NodeId, QualNam
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::copy::{measure_anchor_boxes, render_document_color, render_document_copy, CopyRender};
 use crate::raster::{load_document, Raster};
@@ -15,6 +16,17 @@ use crate::raster::{load_document, Raster};
 /// Length of the visual press after a click fires: a visible pressed beat, not a
 /// physical input model.
 pub const PRESS_SECONDS: f64 = 0.12;
+
+/// Cumulative timing and repaint counters for one copy player.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CopyProfile {
+    pub frames: u64,
+    pub applies: u64,
+    pub paints: u64,
+    pub apply: Duration,
+    pub layout: Duration,
+    pub paint: Duration,
+}
 
 // The twin's macOS-like arrow, in twin CSS px, with its hotspot at the tip.
 const ARROW_PATH: &str = "M4.5 1.5 L4.5 27.5 L10 22.5 L13.8 31 L17.3 29.2 L13.5 21 L21 20.5 Z";
@@ -165,6 +177,7 @@ pub struct CopyPlayer {
     layers_cache: Option<CopyRender>,
     pub color_renders: usize,
     pub layer_renders: usize,
+    pub profile: CopyProfile,
     class_baselines: HashMap<NodeId, String>,
     applied_classes: HashMap<NodeId, BTreeSet<String>>,
     since_vars: BTreeSet<String>,
@@ -246,6 +259,7 @@ impl CopyPlayer {
             layers_cache: None,
             color_renders: 0,
             layer_renders: 0,
+            profile: CopyProfile::default(),
             class_baselines: HashMap::new(),
             applied_classes: HashMap::new(),
             since_vars: BTreeSet::new(),
@@ -266,9 +280,11 @@ impl CopyPlayer {
 
     /// Render the composited copy raster for one film frame.
     pub fn frame(&mut self, frame: &film::Frame, script: &film::ScriptState) -> Raster {
+        self.profile.frames += 1;
         let key = applied_hash(frame, script, &self.reads);
         self.ensure_applied(key, frame, script);
         if self.color_cache.is_none() {
+            let paint_start = Instant::now();
             let (raster, boxes) = render_document_color(
                 &mut self.document,
                 self.width,
@@ -276,6 +292,8 @@ impl CopyPlayer {
                 self.scale,
                 self.layout_ms,
             );
+            self.profile.paint += paint_start.elapsed();
+            self.profile.paints += 1;
             self.update_anchor_boxes(boxes);
             self.color_cache = Some(raster);
             self.color_renders += 1;
@@ -285,9 +303,11 @@ impl CopyPlayer {
 
     /// Render the full copy layer set for one film frame.
     pub fn frame_layers(&mut self, frame: &film::Frame, script: &film::ScriptState) -> CopyRender {
+        self.profile.frames += 1;
         let key = applied_hash(frame, script, &self.reads);
         self.ensure_applied(key, frame, script);
         if self.layers_cache.is_none() {
+            let paint_start = Instant::now();
             let painted = render_document_copy(
                 &mut self.document,
                 self.width,
@@ -295,6 +315,8 @@ impl CopyPlayer {
                 self.scale,
                 self.layout_ms,
             );
+            self.profile.paint += paint_start.elapsed();
+            self.profile.paints += 1;
             let copy = painted.copy;
             self.update_anchor_boxes(copy_anchor_boxes(&copy));
             self.color_cache = Some(copy.color.clone());
@@ -355,10 +377,19 @@ impl CopyPlayer {
         if self.applied_key == Some(key) {
             return;
         }
+        let apply_start = Instant::now();
         self.apply(frame, script);
+        self.profile.apply += apply_start.elapsed();
+        self.profile.applies += 1;
         self.applied_key = Some(key);
         self.color_cache = None;
         self.layers_cache = None;
+    }
+
+    fn resolve_document(&mut self) {
+        let layout_start = Instant::now();
+        self.document.resolve(0.0);
+        self.profile.layout += layout_start.elapsed();
     }
 
     fn apply(&mut self, frame: &film::Frame, script: &film::ScriptState) {
@@ -366,7 +397,7 @@ impl CopyPlayer {
         let active = active_click(script, frame.t).cloned();
         self.sync_root(twin_time, frame.t, script);
         self.sync_typed(script);
-        self.document.resolve(0.0);
+        self.resolve_document();
         self.sync_scroll(script);
 
         let hit_chain = script.pointer.and_then(|pointer| {
@@ -386,7 +417,7 @@ impl CopyPlayer {
         });
         self.sync_pointer(script.pointer);
         self.sync_classes(script, hit_chain.as_deref(), active_chain.as_deref());
-        self.document.resolve(0.0);
+        self.resolve_document();
     }
 
     fn sync_root(&mut self, twin_time: f64, frame_t: f64, script: &film::ScriptState) {
