@@ -44,10 +44,7 @@
     "window.lift": 30,
     "twinTime": "min(t, 25.6)"
   },
-  "modifiers": {
-    "camera.distance": "value - 4 * t",
-    "camera.azimuth": "value - 0.12 * t"
-  },
+  "modifiers": { "camera.distance": "value - 4 * t", "camera.azimuth": "value - 0.12 * t" },
   "poses": {
     "blot": {
       "camera.target": [28, 29.5],
@@ -159,13 +156,14 @@
     "actions": [
       { "at": 0.5, "do": "pointer", "to": [1010, 560], "duration": 1.2 },
       { "at": 11.2, "do": "pointer", "to": [500, 230], "duration": 1.0 },
-      { "at": 12.8, "do": "capture", "url": "https://tides.example/harbor", "title": "Tide tables for the harbor" },
+      { "at": 12.8, "do": "capture", "url": "https://tides.example/harbor", "title": "Tide tables for the harbor", "id": "capture" },
       { "at": 13.7, "do": "pointer", "to": [841, 36], "duration": 1.0 },
-      { "at": 14.7, "do": "click", "target": "@search-pill" },
+      { "at": 14.7, "do": "click", "target": "@search-pill", "id": "search-click" },
       { "id": "query", "at": 15.9, "do": "type", "target": "@search-field", "text": "in the rain", "cps": 10 },
-      { "at": "script.query.end + 0.5", "do": "key", "key": "Enter" },
+      { "at": "script.query.end + 0.1", "do": "key", "key": "Enter", "id": "enter" },
       { "at": 19.4, "do": "pointer", "to": [304, 363], "duration": 1.6 },
-      { "at": 21.8, "do": "pointer", "to": [420, 760], "duration": 1.0 }
+      { "at": 21.8, "do": "pointer", "to": [420, 760], "duration": 1.0 },
+      { "at": "script.enter.at", "do": "navigate", "hash": "results", "cues": false }
     ]
   }
 }

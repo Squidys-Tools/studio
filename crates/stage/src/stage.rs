@@ -408,7 +408,7 @@ impl Stage {
     }
 
     pub fn render_pass(&mut self, state: &StageState, pass: Pass) -> Result<Vec<u8>, StageError> {
-        self.render_pipeline(state)?;
+        self.render_pipeline(state, pass != Pass::Final)?;
         if pass != Pass::Final {
             let input = match pass {
                 Pass::Scene => self.targets.scene.srv.clone().unwrap(),
@@ -488,7 +488,7 @@ impl Stage {
         }
     }
 
-    fn render_pipeline(&self, state: &StageState) -> Result<(), StageError> {
+    fn render_pipeline(&self, state: &StageState, visualizations: bool) -> Result<(), StageError> {
         self.write_scene_constants(state);
         unsafe {
             let scene_buffers = [Some(self.scene_cb.clone()), Some(self.object_cb.clone())];
@@ -562,20 +562,22 @@ impl Stage {
         )?;
         let mut depth = [0.0f32; 16];
         depth[0] = focus;
-        self.run_post(
-            self.shaders.depth_viz_ps.clone(),
-            self.targets.depth_viz.clone(),
-            &[self.targets.scene.srv.clone()],
-            self.post_cb.clone(),
-            depth,
-        )?;
-        self.run_post(
-            self.shaders.coc_viz_ps.clone(),
-            self.targets.coc_viz.clone(),
-            &[self.targets.coc.srv.clone()],
-            self.post_cb.clone(),
-            [0.0; 16],
-        )?;
+        if visualizations {
+            self.run_post(
+                self.shaders.depth_viz_ps.clone(),
+                self.targets.depth_viz.clone(),
+                &[self.targets.scene.srv.clone()],
+                self.post_cb.clone(),
+                depth,
+            )?;
+            self.run_post(
+                self.shaders.coc_viz_ps.clone(),
+                self.targets.coc_viz.clone(),
+                &[self.targets.coc.srv.clone()],
+                self.post_cb.clone(),
+                [0.0; 16],
+            )?;
+        }
 
         let mut dof = coc;
         dof[6] = 1.0 / self.width as f32;

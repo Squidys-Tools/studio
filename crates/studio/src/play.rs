@@ -4,10 +4,12 @@
 //! time in the DOM and lets ordinary copy CSS do the rest. It mutates the same
 //! document for every frame and only repaints when that applied state changed.
 
-use blitz_dom::{ns, qual_name, Attribute, LocalName, NodeId, QualName, ScrollBehavior};
+use blitz_dom::{local_name, ns, qual_name, LocalName, NodeId, QualName, ScrollBehavior};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::copy::{measure_anchor_boxes, render_document_color, render_document_copy, CopyRender};
 use crate::raster::{load_document, Raster};
@@ -16,26 +18,22 @@ use crate::raster::{load_document, Raster};
 /// physical input model.
 pub const PRESS_SECONDS: f64 = 0.12;
 
-// The twin's macOS-like arrow, in twin CSS px, with its hotspot at the tip.
-const ARROW_PATH: &str = "M4.5 1.5 L4.5 27.5 L10 22.5 L13.8 31 L17.3 29.2 L13.5 21 L21 20.5 Z";
+/// Cumulative timing and repaint counters for one copy player.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CopyProfile {
+    pub frames: u64,
+    pub applies: u64,
+    pub paints: u64,
+    pub apply: Duration,
+    pub layout: Duration,
+    pub paint: Duration,
+}
+
+// The twin's macOS-like arrow is drawn as a sprite, in twin CSS px, with its hotspot at the tip.
 const ARROW_HOTSPOT: [f64; 2] = [4.5, 1.5];
 
 fn qname(name: &str) -> QualName {
     QualName::new(None, ns!(), LocalName::from(name))
-}
-
-fn attr(name: &'static str, value: &str) -> Attribute {
-    Attribute {
-        name: QualName::new(None, ns!(), LocalName::from(name)),
-        value: value.to_string(),
-    }
-}
-
-fn svg_attr(name: &'static str, value: &str) -> Attribute {
-    Attribute {
-        name: QualName::new(None, ns!(), LocalName::from(name)),
-        value: value.to_string(),
-    }
 }
 
 fn css_num(v: f64) -> String {
@@ -100,10 +98,6 @@ fn applied_hash(frame: &film::Frame, script: &film::ScriptState, reads: &BTreeSe
             (frame.t - at).to_bits().hash(&mut h);
         }
     }
-    if let Some(pointer) = script.pointer {
-        pointer[0].to_bits().hash(&mut h);
-        pointer[1].to_bits().hash(&mut h);
-    }
     for (target, text) in &script.typed {
         target.hash(&mut h);
         text.hash(&mut h);
@@ -146,6 +140,163 @@ struct TypedBaseline {
     original: String,
 }
 
+struct SpriteFrame {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+struct SpriteSheet {
+    anchor: String,
+    frames: Vec<SpriteFrame>,
+    fps: f64,
+    phase: f64,
+}
+
+fn premultiply(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = u32::from(px[3]);
+        px[0] = ((u32::from(px[0]) * a + 127) / 255) as u8;
+        px[1] = ((u32::from(px[1]) * a + 127) / 255) as u8;
+        px[2] = ((u32::from(px[2]) * a + 127) / 255) as u8;
+    }
+}
+
+/// Declarative per-anchor sprite sheets. Playback swaps the frame by copy time and
+/// composites it over the cached copy paint, so an animated element never dirties the DOM.
+fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<(NodeId, SpriteSheet)> {
+    let mut out = Vec::new();
+    for (node, data) in document.tree().iter() {
+        let Some(sheet_path) = data.attr(LocalName::from("data-sprite-sheet")) else { continue };
+        let anchor = data
+            .attr(LocalName::from("data-anchor"))
+            .unwrap_or_else(|| panic!("sprite sheet node {node:?} needs data-anchor"))
+            .to_string();
+        let num = |name: &str| {
+            data.attr(LocalName::from(name))
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or_else(|| panic!("sprite sheet {anchor:?} needs numeric {name}"))
+        };
+        let (cols, rows) = (num("data-sprite-cols"), num("data-sprite-rows"));
+        let fps = data
+            .attr(LocalName::from("data-sprite-fps"))
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(24.0);
+        let phase = data
+            .attr(LocalName::from("data-sprite-phase"))
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let path = input.parent().unwrap_or(Path::new(".")).join(sheet_path);
+        let image = image::open(&path)
+            .unwrap_or_else(|e| panic!("read sprite sheet {}: {e}", path.display()))
+            .to_rgba8();
+        let cell_w = image.width() / cols;
+        let cell_h = image.height() / rows;
+        assert!(cell_w > 0 && cell_h > 0 && cell_w * cols == image.width() && cell_h * rows == image.height(),
+            "sprite sheet {} does not divide evenly into {cols}x{rows}", path.display());
+        let mut frames = Vec::new();
+        for index in 0..cols * rows {
+            let x0 = (index % cols) * cell_w;
+            let y0 = (index / cols) * cell_h;
+            let mut rgba = vec![0u8; (cell_w * cell_h * 4) as usize];
+            for y in 0..cell_h {
+                let src = (((y0 + y) * image.width() + x0) * 4) as usize;
+                let dst = ((y * cell_w) * 4) as usize;
+                let len = (cell_w * 4) as usize;
+                rgba[dst..dst + len].copy_from_slice(&image.as_raw()[src..src + len]);
+            }
+            premultiply(&mut rgba);
+            frames.push(SpriteFrame { width: cell_w, height: cell_h, rgba });
+        }
+        out.push((node, SpriteSheet { anchor, frames, fps, phase }));
+    }
+    out
+}
+
+fn pointer_sprite(scale: f32) -> SpriteFrame {
+    let width = (22.0 * scale).ceil().max(1.0) as u32;
+    let height = (32.0 * scale).ceil().max(1.0) as u32;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height).expect("pointer pixmap");
+    let s = scale;
+    let mut path = tiny_skia::PathBuilder::new();
+    path.move_to(4.5 * s, 1.5 * s);
+    path.line_to(4.5 * s, 27.5 * s);
+    path.line_to(10.0 * s, 22.5 * s);
+    path.line_to(13.8 * s, 31.0 * s);
+    path.line_to(17.3 * s, 29.2 * s);
+    path.line_to(13.5 * s, 21.0 * s);
+    path.line_to(21.0 * s, 20.5 * s);
+    path.close();
+    let path = path.finish().expect("pointer path");
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 255);
+    let stroke = tiny_skia::Stroke {
+        width: 2.0 * s,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Default::default()
+    };
+    pixmap.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None);
+    paint.set_color_rgba8(0, 0, 0, 255);
+    pixmap.fill_path(&path, &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+    SpriteFrame { width, height, rgba: pixmap.data().to_vec() }
+}
+
+fn sample_sprite(frame: &SpriteFrame, x: f64, y: f64) -> [u16; 4] {
+    let get = |x: i32, y: i32| -> [u16; 4] {
+        if x < 0 || y < 0 || x >= frame.width as i32 || y >= frame.height as i32 {
+            return [0; 4];
+        }
+        let i = ((y as u32 * frame.width + x as u32) * 4) as usize;
+        let px = &frame.rgba[i..i + 4];
+        [px[0] as u16, px[1] as u16, px[2] as u16, px[3] as u16]
+    };
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let fx = x - x0 as f64;
+    let fy = y - y0 as f64;
+    let a = get(x0, y0);
+    let b = get(x0 + 1, y0);
+    let c = get(x0, y0 + 1);
+    let d = get(x0 + 1, y0 + 1);
+    let mut out = [0u16; 4];
+    for ch in 0..4 {
+        let top = a[ch] as f64 * (1.0 - fx) + b[ch] as f64 * fx;
+        let bottom = c[ch] as f64 * (1.0 - fx) + d[ch] as f64 * fx;
+        out[ch] = (top * (1.0 - fy) + bottom * fy).round() as u16;
+    }
+    out
+}
+
+/// Source-over composite one premultiplied sprite at a fractional device-pixel position.
+fn composite_sprite(dst: &mut [u8], dw: u32, dh: u32, frame: &SpriteFrame, x: f64, y: f64, width: f64, height: f64) {
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let x0 = x.floor().max(0.0) as u32;
+    let y0 = y.floor().max(0.0) as u32;
+    let x1 = (x + width).ceil().min(dw as f64) as u32;
+    let y1 = (y + height).ceil().min(dh as f64) as u32;
+    for dy in y0..y1 {
+        for dx in x0..x1 {
+            let sx = ((dx as f64 + 0.5 - x) * frame.width as f64 / width) - 0.5;
+            let sy = ((dy as f64 + 0.5 - y) * frame.height as f64 / height) - 0.5;
+            if sx < -0.5 || sy < -0.5 || sx > frame.width as f64 - 0.5 || sy > frame.height as f64 - 0.5 {
+                continue;
+            }
+            let src = sample_sprite(frame, sx, sy);
+            let sa = src[3] as u32;
+            if sa == 0 { continue; }
+            let i = ((dy * dw + dx) * 4) as usize;
+            let inv = 255 - sa;
+            for ch in 0..4 {
+                let s = src[ch] as u32;
+                let d = dst[i + ch] as u32;
+                dst[i + ch] = ((s * 255 + d * inv + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
 /// Plays film script state on one already parsed copy.
 ///
 /// `frame()` intentionally returns only the composited copy raster; the film renderer
@@ -158,13 +309,19 @@ pub struct CopyPlayer {
     scale: f32,
     layout_ms: u128,
     root: NodeId,
-    pointer_node: NodeId,
     anchors: film::Anchors,
+    anchor_boxes_device: BTreeMap<String, ([f64; 4], [f64; 4])>,
+    pointer: SpriteFrame,
+    sprites: Vec<SpriteSheet>,
+    composite_key: Option<u64>,
+    composite_cache: Option<Raster>,
+    last_pointer: Option<[f64; 2]>,
     applied_key: Option<u64>,
     color_cache: Option<Raster>,
     layers_cache: Option<CopyRender>,
     pub color_renders: usize,
     pub layer_renders: usize,
+    pub profile: CopyProfile,
     class_baselines: HashMap<NodeId, String>,
     applied_classes: HashMap<NodeId, BTreeSet<String>>,
     since_vars: BTreeSet<String>,
@@ -183,50 +340,19 @@ impl CopyPlayer {
         let reads = read_vars(input, &loaded.html);
         let mut document = loaded.document;
         let root = document.root_element().id;
-        let body = document
-            .query_selector("body")
-            .expect("body selector should parse")
-            .expect("copy must contain a body");
-        let pointer_node = {
+        let sprite_nodes = load_sprite_sheets(input, &document);
+        if !sprite_nodes.is_empty() {
             let mut mutator = document.mutate();
-            let div = mutator.create_element(
-                qual_name!("div", html),
-                vec![
-                    attr("data-anchor", "pointer"),
-                    attr(
-                        "style",
-                        "position:fixed;left:0;top:0;width:22px;height:32px;z-index:2147483647;pointer-events:none;overflow:visible;display:none;transform:translate(-100px,-100px)",
-                    ),
-                ],
-            );
-            let svg = mutator.create_element(
-                qual_name!("svg", svg),
-                vec![
-                    svg_attr("width", "22"),
-                    svg_attr("height", "32"),
-                    svg_attr("viewBox", "0 0 22 32"),
-                ],
-            );
-            let path = mutator.create_element(
-                qual_name!("path", svg),
-                vec![
-                    svg_attr("d", ARROW_PATH),
-                    svg_attr("fill", "#000"),
-                    svg_attr("stroke", "#fff"),
-                    svg_attr("stroke-width", "2"),
-                    svg_attr("stroke-linejoin", "round"),
-                    svg_attr("paint-order", "stroke"),
-                ],
-            );
-            mutator.append_children(svg, &[path]);
-            mutator.append_children(div, &[svg]);
-            mutator.append_children(body, &[div]);
-            div
-        };
+            for (node, _) in &sprite_nodes {
+                mutator.set_style_property(*node, "visibility", "hidden");
+            }
+        }
+        let sprites = sprite_nodes.into_iter().map(|(_, sheet)| sheet).collect();
+        let pointer = pointer_sprite(scale);
         document.resolve(0.0);
         let boxes = measure_anchor_boxes(&mut document, width, height, scale);
         let anchors = film::Anchors {
-            boxes: boxes
+            boxes: boxes.clone()
                 .into_iter()
                 .map(|(name, (border, _clip))| (name, border.map(|v| v / f64::from(scale))))
                 .collect(),
@@ -239,13 +365,19 @@ impl CopyPlayer {
             scale,
             layout_ms: loaded.layout_ms,
             root,
-            pointer_node,
+            anchor_boxes_device: boxes,
+            pointer,
+            sprites,
+            composite_key: None,
+            composite_cache: None,
+            last_pointer: None,
             anchors,
             applied_key: None,
             color_cache: None,
             layers_cache: None,
             color_renders: 0,
             layer_renders: 0,
+            profile: CopyProfile::default(),
             class_baselines: HashMap::new(),
             applied_classes: HashMap::new(),
             since_vars: BTreeSet::new(),
@@ -266,9 +398,11 @@ impl CopyPlayer {
 
     /// Render the composited copy raster for one film frame.
     pub fn frame(&mut self, frame: &film::Frame, script: &film::ScriptState) -> Raster {
+        self.profile.frames += 1;
         let key = applied_hash(frame, script, &self.reads);
         self.ensure_applied(key, frame, script);
         if self.color_cache.is_none() {
+            let paint_start = Instant::now();
             let (raster, boxes) = render_document_color(
                 &mut self.document,
                 self.width,
@@ -276,18 +410,23 @@ impl CopyPlayer {
                 self.scale,
                 self.layout_ms,
             );
+            self.profile.paint += paint_start.elapsed();
+            self.profile.paints += 1;
             self.update_anchor_boxes(boxes);
             self.color_cache = Some(raster);
             self.color_renders += 1;
         }
-        self.color_cache.as_ref().unwrap().clone()
+        let base = self.color_cache.as_ref().unwrap().clone();
+        self.compose_overlays(frame, script, base)
     }
 
     /// Render the full copy layer set for one film frame.
     pub fn frame_layers(&mut self, frame: &film::Frame, script: &film::ScriptState) -> CopyRender {
+        self.profile.frames += 1;
         let key = applied_hash(frame, script, &self.reads);
         self.ensure_applied(key, frame, script);
         if self.layers_cache.is_none() {
+            let paint_start = Instant::now();
             let painted = render_document_copy(
                 &mut self.document,
                 self.width,
@@ -295,16 +434,21 @@ impl CopyPlayer {
                 self.scale,
                 self.layout_ms,
             );
+            self.profile.paint += paint_start.elapsed();
+            self.profile.paints += 1;
             let copy = painted.copy;
             self.update_anchor_boxes(copy_anchor_boxes(&copy));
             self.color_cache = Some(copy.color.clone());
             self.layers_cache = Some(copy);
             self.layer_renders += 1;
         }
-        self.layers_cache.as_ref().unwrap().clone()
+        let mut out = self.layers_cache.as_ref().unwrap().clone();
+        out.color = self.compose_overlays(frame, script, out.color);
+        out
     }
 
     fn update_anchor_boxes(&mut self, boxes: BTreeMap<String, ([f64; 4], [f64; 4])>) {
+        self.anchor_boxes_device = boxes.clone();
         self.anchors = film::Anchors {
             boxes: boxes
                 .into_iter()
@@ -312,6 +456,102 @@ impl CopyPlayer {
                 .collect(),
             lenient: false,
         };
+    }
+
+    /// DOM state used by integration tests to verify that film playback reached the copy.
+    #[doc(hidden)]
+    pub fn debug_state(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let root_node = &self.document.tree()[self.root];
+        out.insert(
+            "root-class".into(),
+            root_node.attr(LocalName::from("class")).unwrap_or("").to_string(),
+        );
+        if let Some(route) = root_node.attr(LocalName::from("data-route")) {
+            out.insert("route".into(), route.to_string());
+        }
+        for (target, value) in &self.typed_values {
+            out.insert(format!("typed:{target}"), value.clone());
+        }
+        for (_id, node) in self.document.tree().iter() {
+            if let Some(anchor) = node.attr(LocalName::from("data-anchor")) {
+                out.insert(
+                    format!("anchor-class:{anchor}"),
+                    node.attr(LocalName::from("class")).unwrap_or("").to_string(),
+                );
+            }
+        }
+        out
+    }
+
+    fn sprite_index(sheet: &SpriteSheet, twin_time: f64) -> usize {
+        let index = ((twin_time + sheet.phase) * sheet.fps).floor().max(0.0) as usize;
+        index.min(sheet.frames.len() - 1)
+    }
+
+    fn overlay_key(&self, frame: &film::Frame, script: &film::ScriptState, base: &Raster) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        Arc::as_ptr(&base.rgba).hash(&mut h);
+        if let Some(pointer) = script.pointer {
+            pointer[0].to_bits().hash(&mut h);
+            pointer[1].to_bits().hash(&mut h);
+        }
+        let twin_time = frame.get("twinTime");
+        for sprite in &self.sprites {
+            sprite.anchor.hash(&mut h);
+            Self::sprite_index(sprite, twin_time).hash(&mut h);
+            if let Some((border, _)) = self.anchor_boxes_device.get(&sprite.anchor) {
+                for v in border { v.to_bits().hash(&mut h); }
+            }
+        }
+        h.finish()
+    }
+
+    /// Composite copy-owned animated sprites and the film pointer over the cached copy paint.
+    /// These pixels change at pointer/frame rate; the DOM paint below them does not.
+    fn compose_overlays(&mut self, frame: &film::Frame, script: &film::ScriptState, base: Raster) -> Raster {
+        if script.pointer.is_none() && self.sprites.is_empty() {
+            return base;
+        }
+        let key = self.overlay_key(frame, script, &base);
+        if self.composite_key == Some(key)
+            && let Some(cached) = &self.composite_cache
+        {
+            return cached.clone();
+        }
+        let mut rgba = base.rgba.as_ref().clone();
+        let twin_time = frame.get("twinTime");
+        for sprite in &self.sprites {
+            let Some((border, _)) = self.anchor_boxes_device.get(&sprite.anchor).copied() else { continue };
+            let frame_image = &sprite.frames[Self::sprite_index(sprite, twin_time)];
+            composite_sprite(
+                &mut rgba,
+                base.width,
+                base.height,
+                frame_image,
+                border[0],
+                border[1],
+                border[2] - border[0],
+                border[3] - border[1],
+            );
+        }
+        if let Some(pointer) = script.pointer {
+            let scale = f64::from(self.scale);
+            composite_sprite(
+                &mut rgba,
+                base.width,
+                base.height,
+                &self.pointer,
+                (pointer[0] - ARROW_HOTSPOT[0]) * scale,
+                (pointer[1] - ARROW_HOTSPOT[1]) * scale,
+                f64::from(self.pointer.width),
+                f64::from(self.pointer.height),
+            );
+        }
+        let out = Raster { rgba: Arc::new(rgba), width: base.width, height: base.height, layout_ms: base.layout_ms };
+        self.composite_key = Some(key);
+        self.composite_cache = Some(out.clone());
+        out
     }
 
     fn target_node(&mut self, target: &str) -> NodeId {
@@ -326,28 +566,51 @@ impl CopyPlayer {
     }
 
     fn ensure_applied(&mut self, key: u64, frame: &film::Frame, script: &film::ScriptState) {
-        if self.applied_key == Some(key) {
+        let state_changed = self.applied_key != Some(key);
+        let pointer_changed = self.last_pointer != script.pointer;
+        if !state_changed && !pointer_changed {
             return;
         }
-        self.apply(frame, script);
-        self.applied_key = Some(key);
-        self.color_cache = None;
-        self.layers_cache = None;
+        let mut repaint = false;
+        if state_changed {
+            let apply_start = Instant::now();
+            self.apply_state(frame, script);
+            self.profile.apply += apply_start.elapsed();
+            self.profile.applies += 1;
+            self.applied_key = Some(key);
+            repaint = true;
+        }
+        if state_changed || pointer_changed {
+            repaint |= self.apply_interaction(frame, script);
+            self.last_pointer = script.pointer;
+        }
+        if repaint {
+            self.color_cache = None;
+            self.layers_cache = None;
+        }
     }
 
-    fn apply(&mut self, frame: &film::Frame, script: &film::ScriptState) {
+    fn resolve_document(&mut self) {
+        let layout_start = Instant::now();
+        self.document.resolve(0.0);
+        self.profile.layout += layout_start.elapsed();
+    }
+
+    fn apply_state(&mut self, frame: &film::Frame, script: &film::ScriptState) {
         let twin_time = frame.get("twinTime");
-        let active = active_click(script, frame.t).cloned();
         self.sync_root(twin_time, frame.t, script);
         self.sync_typed(script);
-        self.document.resolve(0.0);
+        self.resolve_document();
         self.sync_scroll(script);
+    }
 
-        let hit_chain = script.pointer.and_then(|pointer| {
-            Some(
-                self.document
-                    .elements_from_point(pointer[0] as f32, pointer[1] as f32),
-            )
+    /// Hit-test the pointer and press target, then sync hover/active classes. Returns
+    /// whether any class actually changed; moving inside one element repaints nothing.
+    fn apply_interaction(&mut self, frame: &film::Frame, script: &film::ScriptState) -> bool {
+        let active = active_click(script, frame.t).cloned();
+        let hit_chain = script.pointer.map(|pointer| {
+            self.document
+                .elements_from_point(pointer[0] as f32, pointer[1] as f32)
         });
         let active_chain = active.as_ref().map(|click| {
             let target = self.target_node(&click.target);
@@ -358,9 +621,11 @@ impl CopyPlayer {
             let y = (rect.y + rect.height / 2.0) as f32;
             self.document.elements_from_point(x, y)
         });
-        self.sync_pointer(script.pointer);
-        self.sync_classes(script, hit_chain.as_deref(), active_chain.as_deref());
-        self.document.resolve(0.0);
+        let changed = self.sync_classes(script, hit_chain.as_deref(), active_chain.as_deref());
+        if changed {
+            self.resolve_document();
+        }
+        changed
     }
 
     fn sync_root(&mut self, twin_time: f64, frame_t: f64, script: &film::ScriptState) {
@@ -419,18 +684,24 @@ impl CopyPlayer {
             return (*node, baseline.input, baseline.original.clone());
         }
         let node = self.target_node(target);
-        let input = self.document.tree()[node]
-            .element_data()
-            .and_then(|el| el.text_input_data())
-            .is_some();
+        let element = self.document.tree()[node].element_data();
+        // Layout only constructs an input editor after the control becomes visible. A
+        // copy may legitimately hide its typed target until a click, so input-ness has
+        // to come from the markup rather than from whether that editor exists yet.
+        let input = element.is_some_and(|el| {
+            el.name.local == local_name!("textarea")
+                || (el.name.local == local_name!("input")
+                    && matches!(
+                        el.attr(local_name!("type")),
+                        None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
+                    ))
+        });
         let original = if input {
-            self.document.tree()[node]
-                .element_data()
+            element
                 .and_then(|el| el.text_input_data())
-                .unwrap()
-                .editor
-                .text()
-                .to_string()
+                .map(|data| data.editor.text().to_string())
+                .or_else(|| element.and_then(|el| el.attr(local_name!("value"))).map(str::to_string))
+                .unwrap_or_default()
         } else {
             Self::inner_html(&self.document, node)
         };
@@ -505,19 +776,6 @@ impl CopyPlayer {
         }
     }
 
-    fn sync_pointer(&mut self, pointer: Option<[f64; 2]>) {
-        let node = self.pointer_node;
-        let mut mutator = self.document.mutate();
-        if let Some(pointer) = pointer {
-            let x = css_num(pointer[0] - ARROW_HOTSPOT[0]);
-            let y = css_num(pointer[1] - ARROW_HOTSPOT[1]);
-            mutator.set_style_property(node, "transform", &format!("translate({x}px,{y}px)"));
-            mutator.remove_style_property(node, "display");
-        } else {
-            mutator.set_style_property(node, "display", "none");
-        }
-    }
-
     fn baseline_class(&mut self, node: NodeId) -> String {
         if let Some(class) = self.class_baselines.get(&node) {
             return class.clone();
@@ -535,7 +793,7 @@ impl CopyPlayer {
         script: &film::ScriptState,
         hit_chain: Option<&[NodeId]>,
         active_chain: Option<&[NodeId]>,
-    ) {
+    ) -> bool {
         let mut desired: HashMap<NodeId, BTreeSet<String>> = HashMap::new();
         let did: BTreeSet<String> = script
             .fired_actions
@@ -553,17 +811,12 @@ impl CopyPlayer {
         }
         if let Some(hit_chain) = hit_chain {
             for hit in hit_chain {
-                if *hit == self.pointer_node {
-                    continue;
-                }
                 desired.entry(*hit).or_default().insert("is-hover".into());
             }
         }
         if let Some(active_chain) = active_chain {
             for hit in active_chain {
-                if *hit != self.pointer_node {
-                    desired.entry(*hit).or_default().insert("is-active".into());
-                }
+                desired.entry(*hit).or_default().insert("is-active".into());
             }
         }
 
@@ -602,9 +855,11 @@ impl CopyPlayer {
                 }
             }
         }
+        let changed = updates.iter().any(|(_, _, _, unchanged)| !unchanged);
         self.applied_classes = updates
             .into_iter()
             .filter_map(|(node, _, dynamic, _)| (!dynamic.is_empty()).then_some((node, dynamic)))
             .collect();
+        changed
     }
 }

@@ -42,17 +42,19 @@ The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, 
 
 ## What a film sets
 
-Copies have no scripts. `CopyPlayer` (in `crates/studio/src/play.rs`) keeps one parsed copy, declares the film state in its DOM, resolves style and layout incrementally, and repaints it. It caches by the copy state actually applied: camera-only film motion reuses the previous raster, while pointer, copy time, fired-action, typing, scroll and route changes do not.
+Copies have no scripts. `CopyPlayer` (in `crates/studio/src/play.rs`) keeps one parsed copy, declares the film state in its DOM, resolves style and layout incrementally, and repaints it. It caches by the copy state actually applied: camera-only film motion and pointer motion inside the same hit chain reuse the previous paint, while copy time, fired-action, typing, scroll, route and hover/press-chain changes do not.
 
 Per frame the player sets:
 
 - **Time:** `--t` on the root element is the frame's `twinTime` in seconds. For every fired action with `id="save"`, `--since-save` is the seconds since it fired. Copy CSS can use these in `calc()` or `clamp()`. The player sets only the time vars the copy reads with `var()` (in its HTML or local stylesheets), so a copy that never reads `--t` is not repainted just because time passed.
 - **Actions:** every fired action with `id="save"` puts `did-save` on the root element, so `.did-save .toast` can appear. `key` and `capture` have no other built-in meaning. The latest `navigate` puts its hash in `data-route` on the root.
-- **Pointer:** the macOS arrow is injected as the top-most element, with `data-anchor="pointer"`, so it is also an ordinary compositable layer. Its hotspot is the arrow tip. The element hit under the pointer and its ancestors get `.is-hover`; during the 120 ms press after a click, the chain hit at the click target gets `.is-active`.
+- **Pointer:** the macOS arrow is composited over the cached copy raster as a sprite, with subpixel positioning and its hotspot at the arrow tip, so its motion never repaints the copy. The element hit under the pointer and its ancestors get `.is-hover`; during the 120 ms press after a click, the chain hit at the click target gets `.is-active`.
 - **Typing:** an `input` or `textarea` target receives the typed prefix as its value. Any other element receives it as text content. The target gets `.is-focused` and `--caret`, the number of characters typed.
 - **Scroll:** a scroll target's real Blitz scroll offset is set, rather than a transform, so overflow clipping, sticky positioning and scrollbars see browser-like state.
 
 Targets may be `@anchor` names or CSS selectors. Anchor names resolve against the copy's live `data-anchor` elements and selector targets through Blitz's selector engine.
+
+An anchor element can declare copy-owned motion with `data-sprite-sheet`, `data-sprite-cols`, `data-sprite-rows` and `data-sprite-fps`. Playback hides the element in the DOM paint and composites the sheet frame for `twinTime` over its anchor box. The frame index is clamped at the end of the sheet, so a finite wake animation can come to rest without further raster uploads.
 
 ### Validation
 
@@ -83,3 +85,25 @@ Blitz's painter (`blitz-paint/src/render.rs`) walks the tree once, from `render_
 - **`TextOnly`:** paints glyph runs and nothing else.
 
 Layout and style resolve once per frame and every layer reuses them. A frame costs one layout plus one paint per requested layer.
+
+## The inkling copy
+
+`copies/inkling/index.html` is the trailer copy of inkling's library. It was merged from frozen captures of the real preview build rather than recreated by hand: the pasted-card capture supplies the shell, sidebar, toast and pasted grid; the rest, partial-query and results captures supply their three masonry grids; and the search-focus capture supplies the expanded search field. Asset files are content-addressed locally and photos are downscaled to the resolution needed by the 1440×900 scale-2 twin.
+
+The merged fragments are switched only by film playback hooks. `did-capture` swaps the rest grid for the pasted grid, updates the library count and shows the capture toast; `did-search-click` swaps the resting pill for the expanded field; `did-query` swaps in the partial-query grid; and `did-enter`/`data-route="results"` swaps in the results grid and hides the toast. The hero card, landed card, search pill/field, ink-blot mascot, results grid and toast have `data-anchor` names. Hover is not baked in: it comes from `.is-hover` on the film pointer's hit chain. The mascot is deliberately static so a stationary copy does not repaint every frame.
+
+Render the trailer with:
+
+```sh
+studio render fixtures/film/inkling.film.json .scratch/inkling-trailer.mp4 --twin copies/inkling/index.html
+```
+
+Useful state checks are:
+
+```sh
+studio copy copies/inkling/index.html .scratch/inkling-copy 1440 900 2 \
+  --film fixtures/film/inkling.film.json --at 18
+cargo test --release -p studio --test play inkling_copy_follows_the_trailer_script
+```
+
+To re-score against a frozen real-app capture, render the copy at the equivalent film time, put both images at the same resolution, scale that capture's `regions.json` by the same factor, then run `studio twin diff reference candidate heatmap 2 --regions regions.json`. The frozen states are independent captures, not one continuous session: `search-focus`, `query-partial` and `results-rain` do not contain the trailer's earlier pasted card or count change, while the film copy correctly does. Their scores therefore measure renderer fidelity plus that intentional session difference, not renderer fidelity alone.

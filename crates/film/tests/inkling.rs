@@ -155,7 +155,7 @@ fn script_state_follows_the_director() {
     assert_eq!(at(14.8).clicks.len(), 1);
     assert_eq!(at(14.8).clicks[0].target, "@search-pill");
     assert_eq!(at(14.8).clicks[0].at, 14.7);
-    assert_eq!(at(20.0).route, None);
+    assert_eq!(at(20.0).route.as_deref(), Some("results"));
     // Moves end exactly on their target; the next starts where the last one reached.
     assert_eq!(at(12.2).pointer, Some([500.0, 230.0]));
     let mid = at(14.2).pointer.unwrap();

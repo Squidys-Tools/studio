@@ -7,9 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::play::CopyPlayer;
+use crate::play::{CopyPlayer, CopyProfile};
 use crate::raster::{Raster, write_png};
 
 pub struct RenderArgs {
@@ -63,7 +63,7 @@ pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
         if plan.wav_path.is_some() { args.extend(["-c:a".into(), "pcm_s24le".into()]); }
     } else {
         args.extend([
-            "-c:v".into(), "libx264".into(), "-preset".into(), "slow".into(), "-crf".into(), "14".into(),
+            "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), "14".into(),
             "-pix_fmt".into(), "yuv420p".into(), "-profile:v".into(), "high".into(), "-bsf:v".into(),
             "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1".into(),
         ]);
@@ -135,6 +135,18 @@ enum Twin {
     Copy(Box<CopyPlayer>),
 }
 
+#[derive(Default)]
+struct RenderProfile {
+    uploads: u64,
+    state: Duration,
+    copy: Duration,
+    upload: Duration,
+    titles: Duration,
+    stage: Duration,
+    write: Duration,
+    encode_wait: Duration,
+}
+
 impl Twin {
     fn load(path: Option<&Path>) -> Result<Self, String> {
         let Some(path) = path else { return Ok(Twin::None) };
@@ -162,6 +174,13 @@ impl Twin {
                 let script = script_at(film, frame.t, params, &player.anchors()).map_err(|e| e.to_string())?;
                 Ok(Some(player.frame(frame, &script)))
             }
+        }
+    }
+
+    fn copy_profile(&self) -> CopyProfile {
+        match self {
+            Twin::Copy(player) => player.profile,
+            _ => CopyProfile::default(),
         }
     }
 }
@@ -217,23 +236,50 @@ fn run_result(args: &[String]) -> Result<(), String> {
 
     let mut uploaded: Option<Arc<Vec<u8>>> = None;
     let mut titles_key = None;
+    let mut profile = RenderProfile::default();
+    let profile_frames = std::env::var("STUDIO_RENDER_PROFILE").is_ok_and(|v| v == "frames");
     let mut render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
         let t = frame_index as f64 / FPS as f64;
+        let state_start = Instant::now();
         let frame = state_at(&film, t, &params, &twin.anchors()).map_err(|e| e.to_string())?;
+        let state_elapsed = state_start.elapsed();
+        let state_ms = state_elapsed.as_secs_f64() * 1000.0;
+        profile.state += state_elapsed;
         // The player hands back the same buffer while the copy is unchanged; upload only new ones.
-        if let Some(raster) = twin.frame(&film, &frame, &params)?
+        let copy_start = Instant::now();
+        let raster = twin.frame(&film, &frame, &params)?;
+        let copy_elapsed = copy_start.elapsed();
+        let copy_ms = copy_elapsed.as_secs_f64() * 1000.0;
+        profile.copy += copy_elapsed;
+        let mut upload_ms = 0.0;
+        if let Some(raster) = raster
             && !uploaded.as_ref().is_some_and(|last| Arc::ptr_eq(last, &raster.rgba))
         {
+            let upload_start = Instant::now();
             stage.set_twin(&raster.rgba, raster.width, raster.height).map_err(|e| e.to_string())?;
+            let upload_elapsed = upload_start.elapsed();
+            upload_ms = upload_elapsed.as_secs_f64() * 1000.0;
+            profile.upload += upload_elapsed;
+            profile.uploads += 1;
             uploaded = Some(raster.rgba);
         }
+        let titles_start = Instant::now();
         let key = crate::titles::key(&frame.titles, width, height);
         if titles_key.as_ref() != Some(&key) {
             let titles = crate::titles::render(&frame.titles, width, height);
             stage.set_titles(titles.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
             titles_key = Some(key);
         }
-        stage.render_pass(&StageState::from(&frame), args.pass).map_err(|e| e.to_string())
+        profile.titles += titles_start.elapsed();
+        let stage_start = Instant::now();
+        let pixels = stage.render_pass(&StageState::from(&frame), args.pass).map_err(|e| e.to_string());
+        let stage_elapsed = stage_start.elapsed();
+        let stage_ms = stage_elapsed.as_secs_f64() * 1000.0;
+        profile.stage += stage_elapsed;
+        if profile_frames {
+            eprintln!("profile frame {frame_index}: stateMs={state_ms:.2} copyMs={copy_ms:.2} uploadMs={upload_ms:.2} stageMs={stage_ms:.2}");
+        }
+        pixels
     };
 
     let mut written = 0u64;
@@ -247,13 +293,18 @@ fn run_result(args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("spawn ffmpeg on PATH: {e}"))?;
         let mut stdin = child.stdin.take().ok_or("ffmpeg stdin")?;
         for index in 0..frames {
-            stdin.write_all(&render_one(&mut stage, first + index)?).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
+            let pixels = render_one(&mut stage, first + index)?;
+            let write_start = Instant::now();
+            stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
+            profile.write += write_start.elapsed();
             written += 1;
             eprint!("\rrender frame {}/{}", index + 1, frames);
         }
         drop(stdin);
         eprintln!();
+        let wait_start = Instant::now();
         let status = child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
+        profile.encode_wait += wait_start.elapsed();
         if let Some(path) = &mixed { let _ = std::fs::remove_file(path); }
         if !status.success() { return Err(format!("ffmpeg exited with {status}")); }
     } else {
@@ -261,12 +312,33 @@ fn run_result(args: &[String]) -> Result<(), String> {
         for index in 0..frames {
             let pixels = render_one(&mut stage, first + index)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
+            let write_start = Instant::now();
             write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
+            profile.write += write_start.elapsed();
             written += 1;
             eprint!("\rrender frame {}/{}", index + 1, frames);
         }
         eprintln!();
     }
     println!("rendered {written} frame{} in {:.1}s to {}", if written == 1 { "" } else { "s" }, start.elapsed().as_secs_f64(), args.out.display());
+    if std::env::var_os("STUDIO_RENDER_PROFILE").is_some() {
+        let copy = twin.copy_profile();
+        eprintln!(
+            "render profile: {{\"stateMs\":{:.2},\"copyApplies\":{},\"copyPaints\":{},\"copyMs\":{:.2},\"copyApplyMs\":{:.2},\"copyLayoutMs\":{:.2},\"copyPaintMs\":{:.2},\"uploads\":{},\"uploadMs\":{:.2},\"titlesMs\":{:.2},\"stageMs\":{:.2},\"writeMs\":{:.2},\"encodeWaitMs\":{:.2}}}",
+            profile.state.as_secs_f64() * 1000.0,
+            copy.applies,
+            copy.paints,
+            profile.copy.as_secs_f64() * 1000.0,
+            copy.apply.as_secs_f64() * 1000.0,
+            copy.layout.as_secs_f64() * 1000.0,
+            copy.paint.as_secs_f64() * 1000.0,
+            profile.uploads,
+            profile.upload.as_secs_f64() * 1000.0,
+            profile.titles.as_secs_f64() * 1000.0,
+            profile.stage.as_secs_f64() * 1000.0,
+            profile.write.as_secs_f64() * 1000.0,
+            profile.encode_wait.as_secs_f64() * 1000.0,
+        );
+    }
     Ok(())
 }

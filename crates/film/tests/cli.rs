@@ -148,7 +148,7 @@ fn moved_cues_and_actions_show_their_new_times() {
         "{out}"
     );
     assert!(
-        out.contains("script moved: type query 15.9–17→18.9–20; key Enter 17.5→20.5"),
+        out.contains("script moved: type query 15.9–17→18.9–20; key enter 17.1→20.1"),
         "{out}"
     );
     assert!(out.contains("changed by up to:"), "{out}");
