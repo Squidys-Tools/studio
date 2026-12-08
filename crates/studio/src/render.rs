@@ -63,7 +63,7 @@ pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
         if plan.wav_path.is_some() { args.extend(["-c:a".into(), "pcm_s24le".into()]); }
     } else {
         args.extend([
-            "-c:v".into(), "libx264".into(), "-preset".into(), "slow".into(), "-crf".into(), "14".into(),
+            "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), "14".into(),
             "-pix_fmt".into(), "yuv420p".into(), "-profile:v".into(), "high".into(), "-bsf:v".into(),
             "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1".into(),
         ]);

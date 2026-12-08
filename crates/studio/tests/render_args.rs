@@ -18,7 +18,7 @@ fn ffmpeg_h264_exact_shape_without_vflip() {
     let joined = args.join(" ");
     assert!(joined.contains("-f rawvideo -pix_fmt rgba -s 3840x2160 -r 24 -i pipe:0 -ss 2 -i sound.wav"));
     assert!(joined.contains("-map 0:v:0 -map 1:a:0 -vf scale=out_color_matrix=bt709"));
-    assert!(joined.contains("-c:v libx264 -preset slow -crf 14 -pix_fmt yuv420p -profile:v high"));
+    assert!(joined.contains("-c:v libx264 -preset medium -crf 14 -pix_fmt yuv420p -profile:v high"));
     assert!(joined.contains("h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1"));
     assert!(joined.contains("-c:a aac -b:a 320k -movflags +faststart -t 4 out.mp4"));
     assert!(!args.iter().any(|a| a.contains("vflip")));
