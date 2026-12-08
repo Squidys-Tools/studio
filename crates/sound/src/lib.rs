@@ -16,6 +16,7 @@ pub mod mixer;
 pub mod nodes;
 pub mod params;
 pub mod prng;
+pub mod probe_signals;
 pub mod render;
 pub mod staged;
 pub mod wav;
