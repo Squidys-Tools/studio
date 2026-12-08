@@ -89,10 +89,14 @@ async function captureState(state, kit) {
   if (state.run) {
     await win.webContents.executeJavaScript(`(async () => { const k = window.__kit; ${state.run} })()`, true);
   }
-  const settle = await win.webContents.executeJavaScript(
-    "(async () => { const a = await window.__kit.quiet(1500, 25000); window.__kit.installStateRules(); const b = await window.__kit.quiet(800, 8000); await document.fonts.ready; return [a, b]; })()",
-    true,
-  );
+  // A state may freeze its own clock mid-motion; the page-side quiet loop depends on
+  // timers, so such a state settles itself inside `run` and skips this second wait.
+  const settle = state.settle === false
+    ? [{ skipped: true }, { skipped: true }]
+    : await win.webContents.executeJavaScript(
+        "(async () => { const a = await window.__kit.quiet(1500, 25000); window.__kit.installStateRules(); const b = await window.__kit.quiet(800, 8000); await document.fonts.ready; return [a, b]; })()",
+        true,
+      );
   await win.webContents.executeJavaScript("window.__kit.stopMotion(); window.__kit.tagImages(); true", true);
   await delay(800);
   const geometry = await win.webContents.executeJavaScript("({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, hash: location.hash })", true);
