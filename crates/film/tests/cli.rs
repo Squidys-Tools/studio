@@ -155,14 +155,6 @@ fn moved_cues_and_actions_show_their_new_times() {
 }
 
 #[test]
-fn the_old_verbs_point_at_apply() {
-    let f = copy("verbs");
-    let (code, out) = film(&["set", f.to_str().unwrap(), "base", "dof.blur=0.1"]);
-    assert_eq!(code, 1);
-    assert!(out.contains("edits are JSON ops"), "{out}");
-}
-
-#[test]
 fn a_cue_filter_in_an_op_path_edits_every_match_and_the_report_lists_them_all() {
     let f = copy("filter");
     let f = f.to_str().unwrap();

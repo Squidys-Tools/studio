@@ -61,15 +61,6 @@ pub fn run(args: &[String]) -> i32 {
             say(GUIDE);
             return 0;
         }
-        "set" | "add" | "rm" | "unset" => Err(format!(
-            "no command `{cmd}`: edits are JSON ops, as in film apply <film> '{{\"{}\":\"base.dof.blur\"{}}}'\n{OPS_HELP}",
-            if cmd == "unset" { "rm" } else { cmd.as_str() },
-            if matches!(cmd.as_str(), "set" | "add") {
-                ",\"value\":0.1"
-            } else {
-                ""
-            }
-        )),
         other => Err(format!(
             "no command `{other}`{}\n{USAGE}",
             suggest(other, COMMANDS)
