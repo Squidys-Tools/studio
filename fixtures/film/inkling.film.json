@@ -166,7 +166,7 @@
       { "at": "script.query.end + 0.5", "do": "key", "key": "Enter", "id": "enter" },
       { "at": 19.4, "do": "pointer", "to": [304, 363], "duration": 1.6 },
       { "at": 21.8, "do": "pointer", "to": [420, 760], "duration": 1.0 },
-      { "at": "script.query.end + 0.1", "do": "navigate", "hash": "results", "cues": false }
+      { "at": "script.query.end + 0.1", "do": "navigate", "hash": "results", "id": "results", "cues": false }
     ]
   }
 }

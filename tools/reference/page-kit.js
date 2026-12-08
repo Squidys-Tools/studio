@@ -128,19 +128,35 @@
     });
   }
 
-  // Stop everything that would move between the reference capture and the freeze.
-  function stopMotion() {
-    window.requestAnimationFrame = () => 0;
-    // App timers (a toast's dismiss, a job poll) would change the DOM between the reference
-    // capture and the freeze. Timer ids are sequential, so clearing up to a fresh id gets all.
+  // Clear every timer the page has already started, while leaving setTimeout usable for
+  // the capture harness itself. Timer ids are sequential, so clearing up to a fresh id gets all.
+  function stopTimers() {
     const top = setTimeout(() => {}, 0);
     for (let id = 0; id <= top; id++) {
       clearTimeout(id);
       clearInterval(id);
     }
+  }
+
+  // Stop everything that would move between the reference capture and the freeze.
+  // With `freeze`, bake the current opacity/transform of every animated element into
+  // inline style first, so the serialized HTML keeps this instant rather than the end.
+  function stopMotion(freeze = false) {
+    window.requestAnimationFrame = () => 0;
+    // App timers (a toast's dismiss, a job poll) would change the DOM between the reference
+    // capture and the freeze.
+    stopTimers();
     window.setTimeout = () => 0;
     window.setInterval = () => 0;
-    for (const a of document.getAnimations()) {
+    const animations = document.getAnimations();
+    const targets = new Set();
+    for (const a of animations) {
+      if (freeze) {
+        a.pause();
+        const target = a.effect && a.effect.target;
+        if (target) targets.add(target);
+        continue;
+      }
       const t = a.effect && a.effect.getTiming();
       if (t && t.iterations === Infinity) a.cancel();
       else {
@@ -150,6 +166,14 @@
           a.cancel();
         }
       }
+    }
+    if (freeze) {
+      for (const el of targets) {
+        const computed = getComputedStyle(el);
+        if (computed.opacity !== "1") el.style.opacity = computed.opacity;
+        if (computed.transform !== "none") el.style.transform = computed.transform;
+      }
+      for (const a of animations) a.cancel();
     }
     const style = document.createElement("style");
     style.setAttribute("data-kit", "");
@@ -320,5 +344,5 @@
     return btoa(bin);
   }
 
-  window.__kit = { installStateRules, focusEl, hoverAt, typeInto, key, paste, q, quiet, stopMotion, pixelSources, freeze, tagImages, fetchAsset, stateClass };
+  window.__kit = { installStateRules, focusEl, hoverAt, typeInto, key, paste, q, quiet, stopTimers, stopMotion, pixelSources, freeze, tagImages, fetchAsset, stateClass };
 })();

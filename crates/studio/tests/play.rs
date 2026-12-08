@@ -285,7 +285,7 @@ fn inkling_copy_follows_the_trailer_script() {
     let state = player.debug_state();
     assert_eq!(state["typed:@search-field"], "in the rain");
     assert_eq!(state.get("route").map(String::as_str), Some("results"));
-    for id in ["did-query", "did-enter"] {
+    for id in ["did-query", "did-enter", "did-results"] {
         assert!(
             state["root-class"].split_whitespace().any(|class| class == id),
             "{id} at 18s: {}",
