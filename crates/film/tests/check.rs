@@ -100,7 +100,7 @@ fn load_errors_are_located_too() {
     );
     assert_eq!(
         Film::from_json(&src).unwrap_err().to_string(),
-        "shots.a.set[\"camera.roll\"]: expected a value in `1 +` at column 4"
+        "shots.a.set[\"camera.roll\"]: expected a value (it ends early: a `$name` written in a shell may have been expanded away; single-quote it) in `1 +` at column 4"
     );
 }
 

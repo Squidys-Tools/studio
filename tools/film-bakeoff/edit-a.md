@@ -7,8 +7,7 @@ film set <film> <where> key=value...       set keys at a place
 film unset <film> <where> key...           remove keys
 film add <film> <kind> [name] key=value... add a shot ID, pose NAME, param NAME, cue, title SHOT or action
 film rm <film> <where>                     remove a place
-film shift <film> <t> <seconds>            move everything at or after t later (negative: earlier)
-film batch <film> '<lines>' | @file | -    verb commands without `film <film>`, one per line; all or none
+film batch <film> '<lines>' | @file | -    verb commands and `shift` lines without `film <film>`, one per line; all or none
 ```
 
 Places: `film`, `base`, `mod`, `def`, `pose:NAME`, `shot:ID`, `shot:ID:def`, `param:NAME`, `cue:N`, `action:N` or `action:ID`, `title:SHOT:N`, and `cues:FILTER` for every cue that matches, such as `cues:track=ticks,gain=0.9` or `cues:track=ticks,at=15..18` (resolved times).
@@ -17,7 +16,7 @@ Values are a number, `[x, y]` or an expression. Quote any value with spaces.
 
 - On a shot, a frame state field goes into its `set`. `from=`, `to=` and `k=` edit its move, and `pose=` makes it hold a pose.
 - `add cue track=ticks from=18.1 to=22.3 every=0.7 gain=0.55` adds a series, inclusive.
-- `shift` moves shot starts, cue and action times, the duration, and literal times in `ramp(t, …)`, `progress(t, …)`, `min(t, …)` and `max(t, …)`. It then lists anything that did not follow.
+- Each `--dry` run previews only its own command. To preview steps that depend on each other (a param, then a shot that reads it), put them in one `batch --dry`.
 
 ```
 film set f.json shot:found camera.distance="hero.camera.distance - 20"

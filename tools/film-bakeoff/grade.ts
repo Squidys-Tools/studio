@@ -141,10 +141,13 @@ const tally = (name: string) => {
   return { calls: mine.length, minutes: +span.toFixed(1), by, failures };
 };
 
+// Optional session names after the kit grade only those, so sessions still running never
+// see a grade.
+const only = process.argv.slice(3);
 const rows: string[] = [];
 for (const name of readdirSync(kit).sort()) {
   const dir = join(kit, name);
-  if (!existsSync(join(dir, "variant"))) continue;
+  if (!existsSync(join(dir, "variant")) || (only.length && !only.includes(name))) continue;
   const variant = readFileSync(join(dir, "variant"), "utf8").trim();
   const result = { variant, revise: gradeJob(dir, "revise"), author: gradeJob(dir, "author"), film: tally(name) };
   writeFileSync(join(dir, "grade.json"), JSON.stringify(result, null, 2));

@@ -574,7 +574,11 @@ fn compile_action(a: &RawAction, at: &str) -> Result<Action, Problem> {
     {
         return Err(problem(
             format!("{at}.{stray}"),
-            format!("a `{}` action has no `{stray}` (it takes {})", a.kind, takes.join(", ")),
+            format!(
+                "a `{}` action has no `{stray}` (it takes {})",
+                a.kind,
+                takes.join(", ")
+            ),
         ));
     }
     let kind = match a.kind.as_str() {
