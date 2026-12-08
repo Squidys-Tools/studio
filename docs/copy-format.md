@@ -54,7 +54,7 @@ Per frame the player sets:
 
 Targets may be `@anchor` names or CSS selectors. Anchor names resolve against the copy's live `data-anchor` elements and selector targets through Blitz's selector engine.
 
-An anchor element can declare copy-owned motion with `data-sprite-sheet`, `data-sprite-cols`, `data-sprite-rows` and `data-sprite-fps`. Playback hides the element in the DOM paint and composites the sheet frame for `twinTime` over its anchor box. The frame index is clamped at the end of the sheet, so a finite wake animation can come to rest without further raster uploads.
+An anchor element can declare copy-owned motion with `data-sprite-sheet`, `data-sprite-cols`, `data-sprite-rows` and `data-sprite-fps`. Playback hides the element in the DOM paint and composites the sheet frame for `twinTime` over its anchor box. The frame index is clamped at the end of the sheet, so a finite wake animation can come to rest without further raster uploads. A `data-sprite-map` attribute may hold one comma-separated sheet-cell index per timeline frame; playback resolves the timeline index through it before clamping, so identical raster frames can be deduplicated without changing their timing.
 
 ### Validation
 
@@ -90,7 +90,7 @@ Layout and style resolve once per frame and every layer reuses them. A frame cos
 
 `copies/inkling/index.html` is the trailer copy of inkling's library. It was merged from frozen captures of the real preview build (`tools/reference/capture.cjs`), not recreated by hand: the pasted-card capture supplies the shell, sidebar, toast and pasted grid; the rest capture supplies the resting grid; the ordered trailer captures supply the searching and results grids; the search-focus capture supplies the expanded field. Assets are content-addressed and downscaled to what the 1440×900 scale-2 twin needs.
 
-Film hooks switch the fragments. `did-capture` swaps the rest grid for the pasted grid, bumps the library count and shows the toast; `did-search-click` swaps the resting pill for the expanded field; `did-query` swaps the pasted grid for the ordered searching grid, whose composer tile is gone and whose masonry lanes have reflowed; `data-route="results"` swaps in the results grid. The hero card, landed card, search pill and field, mascot, results grid and toast are anchors. Hover comes from the pointer's hit chain. The mascot is a sprite sheet of 97 frames drawn by inkling's own `BotEngine`.
+Film hooks switch the fragments. `did-capture` swaps the rest grid for the pasted grid, bumps the library count and shows the toast; `did-search-click` swaps the resting pill for the expanded field; `did-query` swaps the pasted grid for the ordered searching grid, whose composer tile is gone and whose masonry lanes have reflowed; `data-route="results"` swaps in the results grid. The hero card, landed card, search pill and field, mascot, search eyes, results grid and toast are anchors. Hover comes from the pointer's hit chain. The mascot and search eyes are full-timeline sprite sheets drawn by inkling's own `MascotPlayer`, `BotEngine` and canvas painters. `data-sprite-map` deduplicates their identical frames: the sidebar canvas is not live, so the real shared player sleeps after its opening wake; the search eyes are live, and becoming visible after the search click wakes the same clock again. The eyes are blank in the first capture after the click, then follow the player; their entrance fade and, once the query is nonempty, their CSS bob are baked into the eye frames.
 
 The results navigate has `id="results"`, so `--since-results` drives the entrance declaratively. Inkling's measured entrance is opacity plus an 8px rise over 240ms with ease-out cubic (`1 - (1-p)³`); the per-card delay is distance from the grid's top-left times 200ms and capped at 160ms (20, 68, 118 and 160ms across the first row, 110 and 160ms for the lower cards). The capture toast uses `--since-capture`: it stays for 5s, then fades while sliding right by one width plus 24px over 200ms with the same curve. CSS `pow()` and `clamp()` evaluate those curves from the film-time variables because transitions and keyframes are inert in copies.
 
@@ -107,6 +107,17 @@ studio copy copies/inkling/index.html .scratch/copy 1440 900 1 --film fixtures/f
 studio copy copies/inkling/index.html .scratch/copy-frames 1440 900 1 --film fixtures/film/inkling.film.json --frames 617 --fps 24
 studio twin diff <real.png> <copy.png> <heat.png>
 ```
+
+
+### Regenerating the inkling mascot sprites
+
+The generator imports inkling read-only and runs its real mascot code in inkling's Electron/Chromium. It reproduces the twin capture's rAF clock: the seeded library's processing job puts the shared player in `notify`/`neutre` before time zero, the non-live sidebar canvas sleeps after the player's four-second wake, and the live eyes canvas rearms that clock after the search click. It writes scale-2 sheets, first-frame fallbacks and `report.json` with the frame-index maps:
+
+```sh
+bun tools/reference/mascot-frames.ts --inkling <inkling-checkout> --out .scratch/mascot-frames
+```
+
+Copy `mascot-atlas.png` and `search-eyes-atlas.png` into `copies/inkling/assets/` (the committed names are `mascot-notify-atlas.png` and `search-eyes-atlas.png`) and copy the two `map` arrays from `report.json` into the elements' `data-sprite-map` attributes. The output is deterministic for the same inkling checkout, Chromium version, film click time and 24 fps timeline.
 
 ### Re-running the ordered capture
 
