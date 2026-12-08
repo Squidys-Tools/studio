@@ -5,6 +5,7 @@
 pub mod automation;
 pub mod beds;
 pub mod cli;
+pub mod compare;
 pub mod cues;
 pub mod dsp;
 pub mod engine;

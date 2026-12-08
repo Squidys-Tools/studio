@@ -7,6 +7,5 @@ publish = false
 [dependencies]
 film = { path = "../film" }
 rustfft = "6.4"
-
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
