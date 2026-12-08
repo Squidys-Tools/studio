@@ -88,9 +88,11 @@ Layout and style resolve once per frame and every layer reuses them. A frame cos
 
 ## The inkling copy
 
-`copies/inkling/index.html` is the trailer copy of inkling's library. It was merged from frozen captures of the real preview build (`tools/reference/capture.cjs`), not recreated by hand: the pasted-card capture supplies the shell, sidebar, toast and pasted grid; the rest and results captures supply their grids; the search-focus capture supplies the expanded field. Assets are content-addressed and downscaled to what the 1440×900 scale-2 twin needs.
+`copies/inkling/index.html` is the trailer copy of inkling's library. It was merged from frozen captures of the real preview build (`tools/reference/capture.cjs`), not recreated by hand: the pasted-card capture supplies the shell, sidebar, toast and pasted grid; the rest capture supplies the resting grid; the ordered trailer captures supply the searching and results grids; the search-focus capture supplies the expanded field. Assets are content-addressed and downscaled to what the 1440×900 scale-2 twin needs.
 
-Film hooks switch the fragments. `did-capture` swaps the rest grid for the pasted grid, bumps the library count and shows the toast; `did-search-click` swaps the resting pill for the expanded field; `data-route="results"` swaps in the results grid; Enter hides the toast. The app searches live, so the grid stays put while typing and the results arrive about 0.2 s after the last key, before Enter: the film plays that as a `navigate` at `script.query.end + 0.1`, apart from the Enter key at `+ 0.5`. The hero card, landed card, search pill and field, mascot, results grid and toast are anchors. Hover comes from the pointer's hit chain. The mascot is a sprite sheet of 97 frames drawn by inkling's own `BotEngine`.
+Film hooks switch the fragments. `did-capture` swaps the rest grid for the pasted grid, bumps the library count and shows the toast; `did-search-click` swaps the resting pill for the expanded field; `did-query` swaps the pasted grid for the ordered searching grid, whose composer tile is gone and whose masonry lanes have reflowed; `data-route="results"` swaps in the results grid. The hero card, landed card, search pill and field, mascot, results grid and toast are anchors. Hover comes from the pointer's hit chain. The mascot is a sprite sheet of 97 frames drawn by inkling's own `BotEngine`.
+
+The results navigate has `id="results"`, so `--since-results` drives the entrance declaratively. Inkling's measured entrance is opacity plus an 8px rise over 240ms with ease-out cubic (`1 - (1-p)³`); the per-card delay is distance from the grid's top-left times 200ms and capped at 160ms (20, 68, 118 and 160ms across the first row, 110 and 160ms for the lower cards). The capture toast uses `--since-capture`: it stays for 5s, then fades while sliding right by one width plus 24px over 200ms with the same curve. CSS `pow()` and `clamp()` evaluate those curves from the film-time variables because transitions and keyframes are inert in copies.
 
 Render the trailer:
 
@@ -106,4 +108,12 @@ studio copy copies/inkling/index.html .scratch/copy-frames 1440 900 1 --film fix
 studio twin diff <real.png> <copy.png> <heat.png>
 ```
 
-Events land within a frame of the real ones (card at 309, pill at 353, each typed key, results at 411). Rest, paste and settled results score about 3–4% mismatch and 0.91–0.94 SSIM, Blitz's raster floor from the bake-off. Still wrong: while search is open the app hides the composer card and reflows the grid, a layout no frozen capture has, and the app fades the results in where the copy cuts.
+### Re-running the ordered capture
+
+Serve inkling's preview build read-only (for example `python -m http.server <port> --bind 127.0.0.1 --directory <inkling>/dist/web`), write captures under `.scratch/`, and run inkling's Electron on `tools/reference/capture.cjs` with a job like:
+
+```json
+{"mode":"capture","states":"tools/reference/inkling.trailer.states.cjs","url":"http://127.0.0.1:<port>/index.html","out":".scratch/inkling-trailer-capture"}
+```
+
+`inkling.trailer.states.cjs` reproduces the trailer order in each page: paste `https://tides.example/harbor`, open the search pill, type `in t`, finish `in the rain`, and wait for results. The two typing states clear the page's pending timers so the 220ms search debounce never replaces the library grid. `trailer-results-arrival` uses `stopMotion(true)`, which pauses animation-time effects and bakes their current opacity and transform into the frozen HTML; settled states use the ordinary `stopMotion()` finish behavior. Never point the capture at a real user library.
