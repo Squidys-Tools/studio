@@ -7,5 +7,7 @@ pub mod eval;
 pub mod expr;
 pub mod model;
 
-pub use eval::{Anchors, Frame, check, cues, script_at, state_at, timings};
+pub use eval::{
+    Anchors, ClickState, Frame, ScriptState, check, cues, script_at, state_at, timings,
+};
 pub use model::{FPS, Film, Problem};

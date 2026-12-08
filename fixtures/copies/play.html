@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+<style>
+  html, body { margin: 0; width: 300px; height: 240px; background: white; font-family: Arial, sans-serif; }
+  body { position: relative; }
+  #button { position: absolute; left: 20px; top: 20px; width: 100px; height: 32px; border: 0; border-radius: 4px; background: rgb(40,110,220); color: white; font-size: 15px; }
+  #button.is-hover { background: rgb(240,130,20); }
+  #button.is-active { background: rgb(150,20,20); }
+  #field { position: absolute; left: 20px; top: 68px; width: 150px; height: 28px; font-size: 15px; padding: 2px 5px; border: 1px solid #333; }
+  #list { position: absolute; left: 20px; top: 112px; width: 150px; height: 60px; overflow-y: scroll; border: 1px solid #999; }
+  .row { height: 24px; line-height: 24px; font-size: 13px; padding-left: 5px; }
+  .r1 { background: rgb(255,230,230); }
+  .r2 { background: rgb(230,255,230); }
+  .r3 { background: rgb(230,230,255); }
+  .r4 { background: rgb(255,255,190); }
+  .r5 { background: rgb(255,220,255); }
+  .r6 { background: rgb(220,255,255); }
+  #toast { position: absolute; left: 190px; top: 20px; width: 86px; height: 30px; display: none; background: rgb(20,150,70); color: white; font-size: 13px; line-height: 30px; text-align: center; border-radius: 3px; }
+  .did-save #toast { display: block; }
+  #mover { position: absolute; left: 190px; top: 70px; width: 18px; height: 18px; background: rgb(190,40,190); transform: translateX(calc(var(--t) * 18px)); }
+  #route { position: absolute; left: 190px; top: 100px; width: 20px; height: 20px; background: #ddd; }
+  html[data-route="done"] #route { background: rgb(20,20,20); }
+</style>
+</head>
+<body>
+  <button id="button" data-anchor="button">Save</button>
+  <input id="field" data-anchor="field" value="">
+  <div id="list" data-anchor="list">
+    <div class="row r1">one</div><div class="row r2">two</div><div class="row r3">three</div>
+    <div class="row r4">four</div><div class="row r5">five</div><div class="row r6">six</div>
+  </div>
+  <div id="toast" data-anchor="toast">Saved</div>
+  <div id="mover" data-anchor="mover"></div>
+  <div id="route" data-anchor="route"></div>
+</body>
+</html>

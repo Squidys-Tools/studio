@@ -6,10 +6,11 @@ use blitz_dom::{CssErrorKind, CssParseError, LocalName, NodeId, local_name};
 use blitz_paint::{PaintFilter, PaintedNode, paint_scene_filtered};
 use peniko::Fill;
 use peniko::kurbo::Rect;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, create_dir_all};
 use std::io::BufWriter;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 use style::computed_values::overflow_x::T as Overflow;
 use style::values::computed::Contain;
@@ -19,6 +20,7 @@ use style_traits::ToCss as _;
 
 use crate::raster::{Raster, load_document, write_png};
 
+#[derive(Clone)]
 pub struct AnchorLayer {
     pub name: String,
     pub id: u16,
@@ -28,14 +30,15 @@ pub struct AnchorLayer {
     pub clip: [f64; 4],
 }
 
+#[derive(Clone)]
 pub struct CopyRender {
     pub color: Raster,
     pub base: Raster,
     pub anchors: Vec<AnchorLayer>,
     /// One anchor id per pixel, in row-major order. Zero means base.
-    pub ids: Vec<u16>,
+    pub ids: Arc<Vec<u16>>,
     /// One byte of glyph coverage per pixel, in row-major order.
-    pub text: Vec<u8>,
+    pub text: Arc<Vec<u8>>,
     /// `[kind, x0, y0, x1, y1]` rows in device px, for `twin diff`.
     pub regions: Vec<(String, u32, u32, u32, u32)>,
     pub width: u32,
@@ -171,7 +174,7 @@ fn paint_layer(
     );
     (
         Raster {
-            rgba,
+            rgba: Arc::new(rgba),
             width,
             height,
             layout_ms: 0,
@@ -953,16 +956,84 @@ fn dedupe_warnings(warnings: Vec<OverpaintWarning>) -> Vec<OverpaintWarning> {
     out
 }
 
-/// Render all layers of one copy. `width`/`height` are CSS px; outputs are device px.
-fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCopy {
+fn anchor_boxes_from_painted(
+    document: &blitz_html::HtmlDocument,
+    discovered: Vec<(NodeId, String)>,
+    painted: &[PaintedNode],
+    scale: f32,
+    width: u32,
+    height: u32,
+) -> BTreeMap<String, ([f64; 4], [f64; 4])> {
+    discovered
+        .into_iter()
+        .map(|(node_id, name)| {
+            let boxen = painted.iter().find(|p| p.node == node_id).map_or_else(
+                || fallback_geometry(document, node_id, scale, width, height),
+                |p| (rect_array(p.border_box), rect_array(p.clip)),
+            );
+            (name, boxen)
+        })
+        .collect()
+}
+
+/// Paint the full-color frame of an already laid-out document, measuring anchors with
+/// the same paint walk. Boxes are device px.
+pub(crate) fn render_document_color(
+    document: &mut blitz_html::HtmlDocument,
+    width: u32,
+    height: u32,
+    scale: f32,
+    layout_ms: u128,
+) -> (Raster, BTreeMap<String, ([f64; 4], [f64; 4])>) {
     let pw = (width as f32 * scale) as u32;
     let ph = (height as f32 * scale) as u32;
-    let loaded = load_document(input, width, height, scale);
-    let html = loaded.html;
-    let mut document = loaded.document;
-    let discovered = discover_anchors(&document);
+    let discovered = discover_anchors(document);
+    let probe_nodes: Vec<NodeId> = discovered.iter().map(|(id, _)| *id).collect();
+    let (mut raster, painted) = paint_layer(
+        document,
+        scale,
+        pw,
+        ph,
+        PaintFilter::All,
+        &probe_nodes,
+        true,
+    );
+    raster.layout_ms = layout_ms;
+    let boxes = anchor_boxes_from_painted(document, discovered, &painted, scale, pw, ph);
+    (raster, boxes)
+}
+
+/// Measure each anchor with the same transformed paint geometry `boxes.json` uses.
+/// The document must already be resolved. Boxes are device px.
+pub(crate) fn measure_anchor_boxes(
+    document: &mut blitz_html::HtmlDocument,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> BTreeMap<String, ([f64; 4], [f64; 4])> {
+    render_document_color(document, width, height, scale, 0).1
+}
+
+pub(crate) struct PaintedCopy {
+    pub(crate) copy: CopyRender,
+    painted: Vec<PaintedNode>,
+    anchor_nodes: Vec<NodeId>,
+}
+
+/// Render all layers of an already loaded and laid-out copy. `width`/`height` are CSS px;
+/// outputs are device px.
+pub(crate) fn render_document_copy(
+    document: &mut blitz_html::HtmlDocument,
+    width: u32,
+    height: u32,
+    scale: f32,
+    layout_ms: u128,
+) -> PaintedCopy {
+    let pw = (width as f32 * scale) as u32;
+    let ph = (height as f32 * scale) as u32;
+    let discovered = discover_anchors(document);
     let anchor_nodes: Vec<NodeId> = discovered.iter().map(|(id, _)| *id).collect();
-    let mut probe_nodes = region_probe_nodes(&document);
+    let mut probe_nodes = region_probe_nodes(document);
     for node in &anchor_nodes {
         if !probe_nodes.contains(node) {
             probe_nodes.push(*node);
@@ -975,7 +1046,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
     }
 
     let (color, painted) = paint_layer(
-        &mut document,
+        document,
         scale,
         pw,
         ph,
@@ -1005,7 +1076,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
     }
 
     let base = paint_layer(
-        &mut document,
+        document,
         scale,
         pw,
         ph,
@@ -1025,7 +1096,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
             .filter(|node| node != node_id)
             .collect();
         let raster = paint_layer(
-            &mut document,
+            document,
             scale,
             pw,
             ph,
@@ -1043,7 +1114,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
             .map(|(_, name)| name.clone())
             .expect("anchor name");
         let (border_box, clip) = probe_by_node(*node_id).map_or_else(
-            || fallback_geometry(&document, *node_id, scale, pw, ph),
+            || fallback_geometry(document, *node_id, scale, pw, ph),
             |p| (rect_array(p.border_box), rect_array(p.clip)),
         );
         anchors.push(AnchorLayer {
@@ -1066,36 +1137,45 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
         }
     }
 
-    let text_raster = paint_layer(
-        &mut document,
-        scale,
-        pw,
-        ph,
-        PaintFilter::TextOnly,
-        &[],
-        false,
-    )
-    .0;
-    let text = text_raster
+    let text_raster = paint_layer(document, scale, pw, ph, PaintFilter::TextOnly, &[], false).0;
+    let text: Vec<u8> = text_raster
         .rgba
         .as_chunks::<4>()
         .0
         .iter()
         .map(|pixel| pixel[3])
         .collect();
-    let regions = collect_regions(&document, &painted, scale, pw, ph);
+    let regions = collect_regions(document, &painted, scale, pw, ph);
 
     let copy = CopyRender {
         color,
         base,
         anchors,
-        ids,
-        text,
+        ids: Arc::new(ids),
+        text: Arc::new(text),
         regions,
         width: pw,
         height: ph,
-        layout_ms: loaded.layout_ms,
+        layout_ms,
     };
+    PaintedCopy {
+        copy,
+        painted,
+        anchor_nodes,
+    }
+}
+
+/// Render all layers of one copy. `width`/`height` are CSS px; outputs are device px.
+fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCopy {
+    let loaded = load_document(input, width, height, scale);
+    let html = loaded.html;
+    let layout_ms = loaded.layout_ms;
+    let mut document = loaded.document;
+    let PaintedCopy {
+        copy,
+        painted,
+        anchor_nodes,
+    } = render_document_copy(&mut document, width, height, scale, layout_ms);
 
     let mut anchored = HashSet::new();
     let mut painting = HashSet::new();
@@ -1600,7 +1680,7 @@ pub fn write_copy(copy: &CopyRender, out: &Path) {
         copy.height,
         png::ColorType::Grayscale,
         png::BitDepth::Eight,
-        &copy.text,
+        copy.text.as_slice(),
     );
     std::fs::write(out.join("boxes.json"), boxes_json(copy)).expect("write boxes.json");
 }
@@ -1610,17 +1690,38 @@ pub fn run(args: &[String]) {
         run_check(&args[1..]);
         return;
     }
-    if args.len() != 5 {
-        eprintln!("usage: studio copy <in.html> <out-dir> <width> <height> <scale>");
+    if args.len() != 5 && args.len() != 9 {
+        eprintln!(
+            "usage: studio copy <in.html> <out-dir> <width> <height> <scale> [--film <film.json> --at <t>]"
+        );
         std::process::exit(2);
     }
     let start = Instant::now();
-    let copy = render(
-        Path::new(&args[0]),
-        args[2].parse().expect("width"),
-        args[3].parse().expect("height"),
-        args[4].parse().expect("scale"),
-    );
+    let input = Path::new(&args[0]);
+    let width = args[2].parse().expect("width");
+    let height = args[3].parse().expect("height");
+    let scale = args[4].parse().expect("scale");
+    let copy = if args.len() == 5 {
+        render(input, width, height, scale)
+    } else {
+        if args[5] != "--film" || args[7] != "--at" {
+            eprintln!(
+                "usage: studio copy <in.html> <out-dir> <width> <height> <scale> [--film <film.json> --at <t>]"
+            );
+            std::process::exit(2);
+        }
+        let film_text = std::fs::read_to_string(&args[6]).expect("read film");
+        let film = film::Film::from_json(&film_text).expect("load film");
+        let at = args[8].parse().expect("film time");
+        let mut player = crate::play::CopyPlayer::load(input, width, height, scale);
+        let anchors = player.anchors();
+        let params = film
+            .resolve_params(&std::collections::BTreeMap::new())
+            .expect("film params");
+        let frame = film::state_at(&film, at, &params, &anchors).expect("film frame");
+        let script = film::script_at(&film, at, &params, &anchors).expect("film script");
+        player.frame_layers(&frame, &script)
+    };
     write_copy(&copy, Path::new(&args[1]));
     println!(
         "{{\"layoutMs\":{},\"totalMs\":{},\"width\":{},\"height\":{},\"anchors\":{}}}",

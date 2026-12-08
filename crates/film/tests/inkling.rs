@@ -2,7 +2,7 @@
 //! (`tools/reference/film-golden.ts` samples it) at every sampled time, with default and
 //! overridden params, and the same cue list.
 
-use film::{Anchors, Film, check, cues, script_at, state_at};
+use film::{check, cues, script_at, state_at, Anchors, Film};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -150,6 +150,12 @@ fn script_state_follows_the_director() {
         ["capture https://tides.example/harbor", "click @search-pill"]
     );
     assert!(at(17.5).fired.contains(&"key Enter".to_string()));
+    assert!(!at(15.8).fired_actions.contains_key("query"));
+    assert_eq!(at(15.9).fired_actions["query"], 15.9);
+    assert_eq!(at(14.8).clicks.len(), 1);
+    assert_eq!(at(14.8).clicks[0].target, "@search-pill");
+    assert_eq!(at(14.8).clicks[0].at, 14.7);
+    assert_eq!(at(20.0).route, None);
     // Moves end exactly on their target; the next starts where the last one reached.
     assert_eq!(at(12.2).pointer, Some([500.0, 230.0]));
     let mid = at(14.2).pointer.unwrap();
