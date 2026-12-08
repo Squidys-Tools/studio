@@ -187,6 +187,28 @@ fn cache_reuses_raster_for_camera_only_motion() {
 }
 
 #[test]
+fn time_alone_repaints_only_a_copy_that_reads_it() {
+    let (mut player, film, params) = player();
+    let (mut frame, script) = eval(&player, &film, &params, 0.6);
+    player.frame(&frame, &script);
+    *frame.values.get_mut("twinTime").unwrap() += 0.5;
+    player.frame(&frame, &script);
+    assert_eq!(player.color_renders, 2, "play.html reads --t, so time repaints it");
+
+    let html = std::fs::read_to_string(fixture_root().join("fixtures/copies/play.html")).unwrap();
+    let still = html.replace("transform: translateX(calc(var(--t) * 18px));", "");
+    assert_ne!(html, still);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("play-still.html");
+    std::fs::write(&path, still).unwrap();
+    let mut player = CopyPlayer::load(&path, 300, 240, 1.0);
+    let (mut frame, script) = eval(&player, &film, &params, 0.6);
+    player.frame(&frame, &script);
+    *frame.values.get_mut("twinTime").unwrap() += 0.5;
+    player.frame(&frame, &script);
+    assert_eq!(player.color_renders, 1, "a copy that never reads --t is not repainted for time");
+}
+
+#[test]
 #[ignore = "timing measurement, not a correctness test"]
 fn measure_frame_cache_cost_at_1440x900_scale2() {
     let film = film();

@@ -53,12 +53,52 @@ fn css_num(v: f64) -> String {
     }
 }
 
-fn applied_hash(frame: &film::Frame, script: &film::ScriptState) -> u64 {
+/// Custom properties the copy reads with `var(--name)`, from its HTML and its local
+/// stylesheets. Time vars change every frame, so the player sets (and hashes) only the
+/// ones a copy reads; otherwise no frame after the first could reuse a raster.
+fn read_vars(input: &Path, html: &str) -> BTreeSet<String> {
+    let mut sources = vec![html.to_string()];
+    for part in html.split("href=").skip(1) {
+        let quote = part.chars().next();
+        let Some(q @ ('"' | '\'')) = quote else { continue };
+        let Some(href) = part[1..].split(q).next() else { continue };
+        if href.ends_with(".css") && !href.contains("://") {
+            let path = input.parent().unwrap_or(Path::new(".")).join(href);
+            if let Ok(css) = std::fs::read_to_string(path) {
+                sources.push(css);
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for source in &sources {
+        for part in source.split("var(").skip(1) {
+            let name: String = part
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            if name.starts_with("--") {
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+fn since_var(id: &str) -> String {
+    format!("--since-{id}")
+}
+
+fn applied_hash(frame: &film::Frame, script: &film::ScriptState, reads: &BTreeSet<String>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    frame.get("twinTime").to_bits().hash(&mut h);
+    if reads.contains("--t") {
+        frame.get("twinTime").to_bits().hash(&mut h);
+    }
     for (id, at) in &script.fired_actions {
         id.hash(&mut h);
-        (frame.t - at).to_bits().hash(&mut h);
+        if reads.contains(&since_var(id)) {
+            (frame.t - at).to_bits().hash(&mut h);
+        }
     }
     if let Some(pointer) = script.pointer {
         pointer[0].to_bits().hash(&mut h);
@@ -128,6 +168,8 @@ pub struct CopyPlayer {
     class_baselines: HashMap<NodeId, String>,
     applied_classes: HashMap<NodeId, BTreeSet<String>>,
     since_vars: BTreeSet<String>,
+    /// Custom properties the copy reads; see `read_vars`.
+    reads: BTreeSet<String>,
     route: Option<String>,
     typed: HashMap<String, (NodeId, TypedBaseline)>,
     typed_values: HashMap<String, String>,
@@ -138,6 +180,7 @@ pub struct CopyPlayer {
 impl CopyPlayer {
     pub fn load(input: &Path, width: u32, height: u32, scale: f32) -> Self {
         let loaded = load_document(input, width, height, scale);
+        let reads = read_vars(input, &loaded.html);
         let mut document = loaded.document;
         let root = document.root_element().id;
         let body = document
@@ -206,6 +249,7 @@ impl CopyPlayer {
             class_baselines: HashMap::new(),
             applied_classes: HashMap::new(),
             since_vars: BTreeSet::new(),
+            reads,
             route: None,
             typed: HashMap::new(),
             typed_values: HashMap::new(),
@@ -222,7 +266,7 @@ impl CopyPlayer {
 
     /// Render the composited copy raster for one film frame.
     pub fn frame(&mut self, frame: &film::Frame, script: &film::ScriptState) -> Raster {
-        let key = applied_hash(frame, script);
+        let key = applied_hash(frame, script, &self.reads);
         self.ensure_applied(key, frame, script);
         if self.color_cache.is_none() {
             let (raster, boxes) = render_document_color(
@@ -241,7 +285,7 @@ impl CopyPlayer {
 
     /// Render the full copy layer set for one film frame.
     pub fn frame_layers(&mut self, frame: &film::Frame, script: &film::ScriptState) -> CopyRender {
-        let key = applied_hash(frame, script);
+        let key = applied_hash(frame, script, &self.reads);
         self.ensure_applied(key, frame, script);
         if self.layers_cache.is_none() {
             let painted = render_document_copy(
@@ -324,7 +368,8 @@ impl CopyPlayer {
         let current: BTreeMap<String, String> = script
             .fired_actions
             .iter()
-            .map(|(id, at)| (format!("--since-{id}"), css_num((frame_t - at).max(0.0))))
+            .map(|(id, at)| (since_var(id), css_num((frame_t - at).max(0.0))))
+            .filter(|(name, _)| self.reads.contains(name))
             .collect();
         let old: Vec<String> = self
             .since_vars
@@ -335,7 +380,9 @@ impl CopyPlayer {
         let route = script.route.clone();
         let route_changed = route != self.route;
         let mut mutator = self.document.mutate();
-        mutator.set_style_property(root, "--t", &css_num(twin_time));
+        if self.reads.contains("--t") {
+            mutator.set_style_property(root, "--t", &css_num(twin_time));
+        }
         for (name, value) in current {
             mutator.set_style_property(root, &name, &value);
         }
@@ -353,7 +400,8 @@ impl CopyPlayer {
         self.since_vars = script
             .fired_actions
             .keys()
-            .map(|id| format!("--since-{id}"))
+            .map(|id| since_var(id))
+            .filter(|name| self.reads.contains(name))
             .collect();
         self.route = route;
     }
