@@ -5627,8 +5627,8 @@ html.did-search-click .search-open { display: block; }
    width plus 24px while fading out over 200ms with the same ease-out cubic. */
 .copy-toast {
   --toast-p: clamp(0, calc((var(--since-capture) - 5) * 5), 1);
-  opacity: calc(1 - pow(1 - var(--toast-p), 3));
-  transform: translateX(calc(pow(1 - var(--toast-p), 3) * 364px));
+  opacity: pow(1 - var(--toast-p), 3);
+  transform: translateX(calc((1 - pow(1 - var(--toast-p), 3)) * 364px));
 }
 html:not(.did-capture) .copy-toast { opacity: 0; }
 [data-anchor="search-field"].is-focused {
