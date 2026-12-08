@@ -101,3 +101,25 @@ pub fn render(titles: &[TitleState], width: u32, height: u32, scratch: &Path) ->
         layout_ms: 0,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_strut_places_glyph_ink_at_the_slot() {
+        let height = 200;
+        let baseline = (height as f64 * 0.48).round() as u32;
+        let titles = [TitleState { text: "HHH".into(), opacity: 1.0, style: "headline".into() }];
+        let raster = render(&titles, 300, height, Path::new("../../.scratch/stage")).unwrap();
+        let mut rows = Vec::new();
+        for y in 0..height {
+            if (0..300).any(|x| raster.pixel(x, y)[3] > 0) {
+                rows.push(y);
+            }
+        }
+        assert!(!rows.is_empty());
+        assert!(rows.iter().any(|&y| y < baseline));
+        assert!(rows.iter().all(|&y| y < baseline + 2), "ink rows {rows:?}, baseline {baseline}");
+    }
+}

@@ -40,7 +40,8 @@ fn frame_ranges_are_half_open_and_clamped() {
     assert_eq!(frame_range(0.0, Some(1.0), 10.0).unwrap(), (0, 24));
     assert_eq!(frame_range(1.0 / 24.0, Some(2.0), 10.0).unwrap(), (1, 47));
     assert_eq!(frame_range(0.0, None, 1.0).unwrap(), (0, 24));
-    assert_eq!(frame_range(9.9, None, 1.0).unwrap_err(), "nothing to render: the range is outside or empty within the film");
+    assert!(frame_range(9.9, None, 1.0).is_err());
+    assert_eq!(frame_range(0.99, None, 1.0).unwrap_err(), "nothing to render: the range is outside or empty within the film");
     assert!(frame_range(-0.1, None, 1.0).is_err());
     assert!(frame_range(2.0, Some(1.0), 10.0).is_err());
 }

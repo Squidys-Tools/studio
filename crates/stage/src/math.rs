@@ -71,3 +71,18 @@ pub fn bloom_soft_knee_scale(x: f64, threshold: f64, knee: f64) -> f64 {
     let quadratic = (soft * soft) / (4.0 * knee);
     quadratic.max(x - threshold) / x
 }
+
+// Window material constants from windowMaterial.ts.
+pub const SUBPIXEL_STRIPES: f64 = 3.0;
+pub const SUBPIXEL_GAP: f64 = 0.055;
+pub const SUBPIXEL_ROWS: (f64, f64) = (0.07, 0.93);
+pub const SUBPIXEL_FILL: f64 = ((1.0 - 2.0 * SUBPIXEL_GAP) / SUBPIXEL_STRIPES) * (SUBPIXEL_ROWS.1 - SUBPIXEL_ROWS.0);
+pub const SUBPIXEL_GAIN: f64 = 1.0 / SUBPIXEL_FILL;
+pub const SUBPIXEL_GLOW: f64 = 0.06;
+pub const DETAIL_FADE_IN: f64 = 0.1;
+pub const DETAIL_FADE_OUT: f64 = 0.3;
+pub const MIP_BIAS: f64 = -0.35;
+pub const GLASS_FRESNEL_POWER: f64 = 4.0;
+pub const RIM_WIDTH: f64 = 1.6;
+pub const RIM_INTENSITY: f64 = 0.012;
+pub const FRAME_ANISOTROPY: u32 = 8;

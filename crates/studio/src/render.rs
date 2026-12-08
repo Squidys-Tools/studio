@@ -121,6 +121,32 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
     Ok(out)
 }
 
+
+/// The twin seam for the parallel per-frame copy work. A source can rerender a copy from
+/// the film frame and bump `generation`; `studio render` uploads only when it changes.
+pub struct TwinFrame<'a> {
+    pub rgba: &'a [u8],
+    pub width: u32,
+    pub height: u32,
+    pub generation: u64,
+}
+
+pub trait TwinSource {
+    fn twin_for(&mut self, frame: &film::Frame) -> Result<Option<TwinFrame<'_>>, String>;
+}
+
+struct StaticTwin {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+impl TwinSource for StaticTwin {
+    fn twin_for(&mut self, _frame: &film::Frame) -> Result<Option<TwinFrame<'_>>, String> {
+        Ok(Some(TwinFrame { rgba: &self.rgba, width: self.width, height: self.height, generation: 0 }))
+    }
+}
+
 pub fn run(args: &[String]) {
     if let Err(error) = run_result(args) {
         eprintln!("render: {error}");
@@ -138,17 +164,19 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let mut stage = Stage::new(width, height, Options { taps: args.taps, msaa: 4, warp: args.warp }).map_err(|e| e.to_string())?;
 
     let mut anchors = Anchors::default();
+    let mut twin_source: Option<StaticTwin> = None;
     if let Some(twin) = &args.twin {
         if twin.extension().and_then(|e| e.to_str()) == Some("png") {
             let img = image::open(twin).map_err(|e| format!("read twin png: {e}"))?.to_rgba8();
-            stage.set_twin(&img, img.width(), img.height()).map_err(|e| e.to_string())?;
+            let (width, height) = (img.width(), img.height());
+            twin_source = Some(StaticTwin { rgba: img.into_raw(), width, height });
         } else {
             let copy = crate::copy::render(twin, 1440, 900, 2.0);
-            stage.set_twin(&copy.color.rgba, copy.color.width, copy.color.height).map_err(|e| e.to_string())?;
             anchors = Anchors {
                 boxes: copy.anchors.iter().map(|a| (a.name.clone(), a.border_box.map(|v| v / 2.0))).collect(),
                 lenient: false,
             };
+            twin_source = Some(StaticTwin { rgba: copy.color.rgba, width: copy.color.width, height: copy.color.height });
         }
     }
 
@@ -165,10 +193,17 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let video = ext == "mp4" || ext == "mov";
     if single_png && args.at.is_none() { return Err("a .png output needs --at".into()); }
 
-    let render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
+    let mut twin_generation = None;
+    let mut render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
         let t = frame_index as f64 / FPS as f64;
         let frame = state_at(&film, t, &params, &anchors).map_err(|e| e.to_string())?;
-        // This buffer handoff is the seam for the parallel per-frame copy/twin work.
+        if let Some(source) = twin_source.as_mut()
+            && let Some(twin) = source.twin_for(&frame)?
+            && twin_generation != Some(twin.generation)
+        {
+            stage.set_twin(twin.rgba, twin.width, twin.height).map_err(|e| e.to_string())?;
+            twin_generation = Some(twin.generation);
+        }
         let titles = crate::titles::render(&frame.titles, width, height, scratch);
         stage.set_titles(titles.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
         stage.render_pass(&StageState::from(&frame), args.pass).map_err(|e| e.to_string())

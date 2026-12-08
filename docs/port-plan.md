@@ -9,11 +9,11 @@ The source is `tools/studio/` in the inkling repo: about 32.6k lines of TypeScri
 | `src/clock/virtualClock.ts` | Patches timers, rAF and Web Animations to fake time | **drop**: CSS variables set per frame replace it |
 | `src/twin/page.ts`, `director.ts`, `pointer.ts` | Hover emulation, synthetic input and image waits on the live app | **drop** the mechanics. The action script moves to **core**, and the pointer becomes a copy layer |
 | `src/twin/frames.ts`, `render/capture.ts`, `electron-capture.cjs` | Frame store and the Electron frame capture | **copy renderer**: `studio render`. The manifest and source-hash cache move to core |
-| `render/render.ts`, `ffmpeg.ts` | Offline render CLI piping raw RGBA to ffmpeg (H.264 CRF 14 or ProRes 4444, BT.709) | **core** command. Keep the ffmpeg arguments; drop the `vflip` |
+| `render/render.ts`, `ffmpeg.ts` | Offline render CLI piping raw RGBA to ffmpeg (H.264 CRF 14 or ProRes 4444, BT.709) | **ported**: `studio render`; ffmpeg arguments match, without the WebGL `vflip` |
 | `server/` | Vite routes: film params, twin frames, capture with SSE progress | **command API**: these routes are its first draft |
-| `src/stage/` | 3D set: window slab, surface, key light, physical 36 mm lens | **film renderer**: HLSL stage pass. Lens math goes to core |
-| `src/post/` (pipeline, math) | Depth of field (thin-lens CoC, 256-tap gather), bloom chain, grade | **film renderer**: HLSL lens and grade passes |
-| `src/post/titles.ts` | Canvas2D titles lockup (DM Sans / DM Mono) | **copy renderer**: titles are HTML copies like any other |
+| `src/stage/` | 3D set: window slab, surface, key light, physical 36 mm lens | **ported**: `crates/stage` HLSL scene pass and Rust lens/geometry |
+| `src/post/` (pipeline, math) | Depth of field (thin-lens CoC, 256-tap gather), bloom chain, grade | **ported**: `crates/stage` HLSL post passes; pure math tests in Rust |
+| `src/post/titles.ts` | Canvas2D titles lockup (DM Sans / DM Mono) | **ported**: `crates/studio::titles` renders HTML copies through Blitz |
 | `src/sound/` | Deterministic synth, mixer, reverb, master, R128 meter, WAV | **core**: Rust DSP. Replace Web Audio's convolver, compressor and waveshaper |
 | `src/ui/` | React studio (14k lines) | **UI**: Odin, as one API client. Port the pure math in `*/math.ts`, `projection.ts` and `gizmos.ts` to core |
 | `src/contracts.ts` | Module seams | **command API** schema |

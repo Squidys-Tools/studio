@@ -24,7 +24,7 @@ fn write_png(path: PathBuf, width: u32, height: u32, rgba: &[u8]) {
 }
 
 fn read_png(path: PathBuf) -> Vec<u8> {
-    let decoder = png::Decoder::new(std::fs::File::open(path).unwrap());
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
     let mut reader = decoder.read_info().unwrap();
     let mut out = vec![0; reader.output_buffer_size().unwrap()];
     reader.next_frame(&mut out).unwrap();
