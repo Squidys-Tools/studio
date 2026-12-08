@@ -2672,6 +2672,7 @@ version = "0.0.1"
 dependencies = [
  "film",
  "rustfft",
+ "serde",
  "serde_json",
 ]
 

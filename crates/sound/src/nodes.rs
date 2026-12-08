@@ -1,4 +1,4 @@
-use crate::dsp::{BiquadKind, Channels, biquad_coefficients};
+use crate::dsp::{BiquadKind, Channels};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex32;
 
@@ -14,7 +14,47 @@ pub fn process_biquad(
     q: f64,
     sample_rate: u32,
 ) -> Vec<f32> {
-    let c = biquad_coefficients(kind, frequency, q, sample_rate);
+    // Web Audio's BiquadFilter Q parameter is in decibels. Chromium normalizes the
+    // frequency before evaluating the cookbook and multiplies by 1/a0 rather than dividing;
+    // keeping that operation order matters when the goal is a deep null.
+    let normalized_frequency = frequency / (0.5 * sample_rate as f64);
+    let resonance = 10.0f64.powf(q / 20.0);
+    let theta = std::f64::consts::PI * normalized_frequency;
+    let alpha = theta.sin() / (2.0 * resonance);
+    let cosw = theta.cos();
+    let (b0, b1, b2, a0, a1, a2) = match kind {
+        BiquadKind::Lowpass => {
+            let beta = (1.0 - cosw) / 2.0;
+            (
+                beta,
+                2.0 * beta,
+                beta,
+                1.0 + alpha,
+                -2.0 * cosw,
+                1.0 - alpha,
+            )
+        }
+        BiquadKind::Highpass => {
+            let beta = (1.0 + cosw) / 2.0;
+            (
+                beta,
+                -2.0 * beta,
+                beta,
+                1.0 + alpha,
+                -2.0 * cosw,
+                1.0 - alpha,
+            )
+        }
+        BiquadKind::Bandpass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cosw, 1.0 - alpha),
+    };
+    let a0_inverse = 1.0 / a0;
+    let c = crate::dsp::BiquadCoefficients {
+        b0: b0 * a0_inverse,
+        b1: b1 * a0_inverse,
+        b2: b2 * a0_inverse,
+        a1: a1 * a0_inverse,
+        a2: a2 * a0_inverse,
+    };
     let mut out = vec![0.0; input.len()];
     let (mut x1, mut x2, mut y1, mut y2) = (0.0f64, 0.0, 0.0, 0.0);
     for (i, item) in out.iter_mut().enumerate() {

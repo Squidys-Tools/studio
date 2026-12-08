@@ -3,9 +3,12 @@ use film::{Anchors, Film};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-const USAGE: &str = "usage: studio sound <film.json> <out.wav> [--stems <dir>]";
+const USAGE: &str = "usage: studio sound <film.json> <out.wav> [--stems <dir>]\n       studio sound compare <ref.wav|ref-dir> <cand.wav|cand-dir> [--json out.json] [--all-windows]";
 
 pub fn run(args: &[String]) -> i32 {
+    if args.first().is_some_and(|arg| arg == "compare") {
+        return crate::compare::run(&args[1..]);
+    }
     if args.len() < 2 {
         eprintln!("{USAGE}");
         return 2;

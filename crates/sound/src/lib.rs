@@ -5,6 +5,7 @@
 pub mod automation;
 pub mod beds;
 pub mod cli;
+pub mod compare;
 pub mod cues;
 pub mod dsp;
 pub mod engine;
@@ -15,6 +16,7 @@ pub mod mixer;
 pub mod nodes;
 pub mod params;
 pub mod prng;
+pub mod probe_signals;
 pub mod render;
 pub mod staged;
 pub mod wav;
