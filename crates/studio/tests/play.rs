@@ -101,7 +101,7 @@ fn hover_press_and_pointer_reach_the_button() {
 }
 
 #[test]
-fn unscripted_pointer_rests_at_the_viewport_centre() {
+fn unscripted_pointer_draws_no_arrow() {
     let src = std::fs::read_to_string(fixture_root().join("fixtures/film/copy-play.film.json"))
         .unwrap()
         .replace("    \"pointer\": [10, 10],\n", "");
@@ -115,9 +115,10 @@ fn unscripted_pointer_rests_at_the_viewport_centre() {
         1.0,
     );
     let frame = frame_at(&mut player, &film, &params, 0.0);
-    assert!(
-        count(&frame, 151, 118, 159, 126, dark) > 0,
-        "arrow tip near the centred arrow's hotspot"
+    assert_eq!(
+        count(&frame, 151, 118, 159, 126, dark),
+        0,
+        "no arrow before the film places a pointer"
     );
 }
 
