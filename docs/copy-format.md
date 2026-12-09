@@ -138,7 +138,7 @@ bun tools/reference/record-motion.ts --mode full-page --config tools/reference/i
   --out <scratch>/ref-2x --electron <inkling>/node_modules/electron/dist/electron.exe --frames 617
 ```
 
-The clock, boot and warm-up, director, viewport and scale come from the same config as sprite recording. It writes `NNNNN.png` at `viewport × scale` device px, frame *n* at *n*/fps, plus `manifest.json` with the source, dimensions, scale, fps, frame count, per-frame times, each frame's RGBA SHA-256, and the recorder commit. Because the output is a ground-truth capture, write it outside the repository and do not commit it.
+The clock, boot and warm-up, director, viewport and scale come from the same config as sprite recording. It writes `NNNNN.png` at `viewport × scale` device px, frame *n* at *n*/fps, plus `manifest.json` with the source, dimensions, scale, fps, frame count, per-frame times, each frame's RGBA SHA-256, and the recorder commit. Full-page frames also draw the pointer arrow inkling's twin draws (a 22×32 macOS arrow with its tip 4.5, 1.5 px into the box), since the capture shows no system cursor; sprite recording leaves it out. Because the output is a ground-truth capture, write it outside the repository and do not commit it.
 
 ### Sequence scores
 

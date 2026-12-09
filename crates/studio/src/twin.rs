@@ -316,7 +316,6 @@ fn sheet(out: &str, cols: u32, cell_w: u32, font_path: &str, cells: &[(String, S
     canvas.save(out).expect("save sheet");
 }
 
-
 /// One scored crop, in 1x CSS px. `width` and `height` follow the CLI's
 /// `name=x,y,w,h` form; the built-ins are the tight boxes ending at (48,50) and
 /// (528,48) in the inkling frame.
@@ -644,34 +643,20 @@ pub fn score_sequences(
 
 fn json_escape(text: &str) -> String {
     let mut out = String::new();
-    let bs = char::from_u32(92).unwrap();
-    let lf = char::from_u32(10).unwrap();
-    let cr = char::from_u32(13).unwrap();
-    let tab = char::from_u32(9).unwrap();
     for c in text.chars() {
-        if c == '"' {
-            out.push(bs);
-            out.push('"');
-        } else if c == bs {
-            out.push(bs);
-            out.push(bs);
-        } else if c == lf {
-            out.push(bs);
-            out.push('n');
-        } else if c == cr {
-            out.push(bs);
-            out.push('r');
-        } else if c == tab {
-            out.push(bs);
-            out.push('t');
-        } else if c.is_control() {
-            out.push_str(&format!("{}u{:04x}", bs, c as u32));
-        } else {
-            out.push(c);
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
     out
 }
+
 fn json_number(v: f64) -> String {
     format!("{v:.6}")
 }
@@ -799,16 +784,11 @@ fn score_run(args: &[String]) {
     match score_sequences(&args[0], &args[1], &crops, scale) {
         Ok(report) => print_score(&report),
         Err(error) => {
-            let q = char::from_u32(34).unwrap();
-            println!("{{{}error{}:{}{}{}}}", q, q, q, json_escape(&error), q);
+            println!("{{\"error\":\"{}\"}}", json_escape(&error));
             std::process::exit(1);
         }
     }
 }
-
-
-
-
 
 pub fn run(args: &[String]) {
     match args.first().map(String::as_str) {
