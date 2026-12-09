@@ -3,7 +3,8 @@
 
 use crate::doc::{Doc, Step, compact, display_in};
 use crate::eval::{Anchors, check, cues, script_at, state_at, timings};
-use crate::model::{FPS, Film, SCALARS, VECTORS, suggest};
+use crate::eval::{ScriptState, TitleState};
+use crate::model::{FPS, Film, Param, Problem, SCALARS, VECTORS, suggest};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -40,6 +41,47 @@ const OPS_HELP: &str = "ops: {\"set\":path,\"value\":v} {\"add\":path,\"value\":
 
 fn say(s: impl AsRef<str>) {
     println!("{}", s.as_ref().trim_end_matches('\n'));
+}
+
+/// What a command prints, built up line by line as `say` would print it, so the command
+/// API can return the same text the command line prints.
+#[derive(Default)]
+struct Out(String);
+
+impl Out {
+    fn say(&mut self, s: impl AsRef<str>) {
+        self.0.push_str(s.as_ref().trim_end_matches('\n'));
+        self.0.push('\n');
+    }
+}
+
+/// A command that could not run: the message `film` prints for it, and the problems
+/// behind it when there are some (a write refused because it would add them).
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub msg: String,
+    pub problems: Vec<Problem>,
+}
+
+impl From<String> for Failure {
+    fn from(msg: String) -> Failure {
+        Failure {
+            msg,
+            problems: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(msg: &str) -> Failure {
+        msg.to_string().into()
+    }
+}
+
+impl From<Failure> for String {
+    fn from(f: Failure) -> String {
+        f.msg
+    }
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -106,16 +148,17 @@ pub fn num(x: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
-struct Loaded {
-    text: String,
-    doc: Doc,
-    film: Result<Film, String>,
+/// A film file as read: its text, its JSON, and the film, or why it does not load.
+pub struct Loaded {
+    pub text: String,
+    pub doc: Doc,
+    pub film: Result<Film, Problem>,
 }
 
-fn load(path: &str) -> Result<Loaded, String> {
+pub fn load(path: &str) -> Result<Loaded, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let doc = Doc::parse(&text)?;
-    let film = Film::from_json(&text).map_err(|p| p.to_string());
+    let film = Film::from_json(&text);
     Ok(Loaded { text, doc, film })
 }
 
@@ -136,8 +179,9 @@ fn lenient() -> Anchors {
     }
 }
 
-fn need(film: Result<Film, String>) -> Result<Film, String> {
-    film.map_err(|e| format!("the film does not load: {e}"))
+fn need(film: &Result<Film, Problem>) -> Result<&Film, String> {
+    film.as_ref()
+        .map_err(|e| format!("the film does not load: {e}"))
 }
 
 // ---------------------------------------------------------------- reading
@@ -184,6 +228,21 @@ fn lookup(doc: &Doc, p: &str) -> Result<Value, String> {
 fn show(args: &[String]) -> Res {
     let (path, rest) = film_arg(args)?;
     let loaded = load(path)?;
+    print!("{}", show_film(&loaded, rest)?.text);
+    Ok(0)
+}
+
+/// What `film show` prints, and the values at the paths it was given.
+pub struct Shown {
+    pub text: String,
+    /// Each path with its value; a filter gives one per item it picks. `None` for the
+    /// outline.
+    pub values: Option<Vec<(String, Value)>>,
+}
+
+/// `film show`: the outline, or the values at `paths`.
+pub fn show_film(loaded: &Loaded, rest: &[String]) -> Result<Shown, Failure> {
+    let mut o = Out::default();
     if !rest.is_empty() {
         // One plain path prints as the file writes it; several, or a filter, one per line.
         let mut items = Vec::new();
@@ -200,18 +259,21 @@ fn show(args: &[String]) -> Res {
                 None => items.push((p.clone(), lookup(&loaded.doc, p)?)),
             }
         }
-        for (p, v) in items {
+        for (p, v) in &items {
             if labelled {
-                say(format!("{p}: {}", compact(&v)));
+                o.say(format!("{p}: {}", compact(v)));
             } else if v.is_object() {
-                let mut doc = Doc { root: v };
+                let mut doc = Doc { root: v.clone() };
                 doc.sort_shots();
-                say(doc.text());
+                o.say(doc.text());
             } else {
-                say(compact(&v));
+                o.say(compact(v));
             }
         }
-        return Ok(0);
+        return Ok(Shown {
+            text: o.0,
+            values: Some(items),
+        });
     }
     let r = &loaded.doc.root;
     let s = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -303,8 +365,11 @@ fn show(args: &[String]) -> Res {
         out.push('\n');
     }
     out.push_str("(`show <film> <path>` prints any part: base, poses.hero, shots.found, cues.3)");
-    say(out);
-    Ok(0)
+    o.say(out);
+    Ok(Shown {
+        text: o.0,
+        values: None,
+    })
 }
 
 /// For a path that names nothing, where its last name does exist: `pushDistance` is
@@ -350,10 +415,93 @@ fn raw_str(v: Option<&Value>) -> String {
 fn timeline(args: &[String]) -> Res {
     let (path, _) = film_arg(args)?;
     let loaded = load(path)?;
-    let film = need(loaded.film)?;
-    let params = params_of(&film);
+    print!("{}", timeline_of(&loaded)?.text);
+    Ok(0)
+}
+
+/// A shot's resolved span.
+pub struct ShotSpan {
+    pub id: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// A script action at its resolved times; `index` is its place in `script.actions`.
+pub struct ActionSpan {
+    pub index: usize,
+    pub kind: String,
+    pub id: Option<String>,
+    pub at: f64,
+    pub end: f64,
+}
+
+/// A cue of the film at its resolved time; `index` is its place in `cues`.
+pub struct CueTime {
+    pub index: usize,
+    pub at: f64,
+    pub track: String,
+    pub note: Option<String>,
+    pub gain: Option<f64>,
+}
+
+/// What `film timeline` prints, and the resolved times it prints.
+pub struct Timeline {
+    pub text: String,
+    pub shots: Vec<ShotSpan>,
+    pub actions: Vec<ActionSpan>,
+    pub cues: Vec<CueTime>,
+}
+
+/// `film timeline`: shots, script actions and cues with resolved times.
+pub fn timeline_of(loaded: &Loaded) -> Result<Timeline, Failure> {
+    let film = need(&loaded.film)?;
+    let params = params_of(film);
     let anchors = lenient();
-    let (cue_times, action_times) = timings(&film, &params, &anchors).map_err(|p| p.to_string())?;
+    let (cue_times, action_times) = timings(film, &params, &anchors).map_err(|p| p.to_string())?;
+    let data = Timeline {
+        text: String::new(),
+        shots: film
+            .shots
+            .iter()
+            .map(|s| ShotSpan {
+                id: s.id.clone(),
+                start: s.start,
+                end: s.end,
+            })
+            .collect(),
+        actions: action_times
+            .iter()
+            .enumerate()
+            .map(|(i, (at, end))| ActionSpan {
+                index: i,
+                kind: raw_str(
+                    loaded
+                        .doc
+                        .root
+                        .get("script")
+                        .and_then(|s| s.get("actions"))
+                        .and_then(|a| a.get(i))
+                        .and_then(|a| a.get("do")),
+                ),
+                id: film.actions[i].id.clone(),
+                at: *at,
+                end: *end,
+            })
+            .collect(),
+        cues: film
+            .cues
+            .iter()
+            .zip(&cue_times)
+            .enumerate()
+            .map(|(i, (c, at))| CueTime {
+                index: i,
+                at: *at,
+                track: c.track.clone(),
+                note: c.note.clone(),
+                gain: c.gain,
+            })
+            .collect(),
+    };
     let mut out = format!(
         "{} {}s, {} frames at {} fps\nshots:\n",
         film.id,
@@ -512,8 +660,9 @@ fn timeline(args: &[String]) -> Res {
         )
         .unwrap();
     }
-    say(out);
-    Ok(0)
+    let mut o = Out::default();
+    o.say(out);
+    Ok(Timeline { text: o.0, ..data })
 }
 
 fn look(args: &[String]) -> Res {
@@ -521,6 +670,30 @@ fn look(args: &[String]) -> Res {
     let (times, prefixes) = rest
         .split_first()
         .ok_or("usage: look <film> <t>[,<t>...] [field-prefix...]")?;
+    check_prefixes(prefixes)?;
+    let loaded = load(path)?;
+    print!("{}", look_at(&loaded, times, prefixes)?.text);
+    Ok(0)
+}
+
+/// The frame state `film look` prints for one time: the fields the prefixes pick, the
+/// titles if they pick titles, and the script state if they name it.
+pub struct Looked {
+    pub t: f64,
+    pub shot: String,
+    pub values: BTreeMap<String, f64>,
+    pub titles: Vec<TitleState>,
+    pub script: Option<ScriptState>,
+}
+
+/// What `film look` prints, and the frames it prints.
+pub struct Look {
+    pub text: String,
+    pub frames: Vec<Looked>,
+}
+
+/// Field prefixes `look` takes: a field, `titles` or `script`.
+pub fn check_prefixes(prefixes: &[String]) -> Result<(), String> {
     for p in prefixes {
         let known = SCALARS
             .iter()
@@ -534,17 +707,26 @@ fn look(args: &[String]) -> Res {
             ));
         }
     }
-    let film = need(load(path)?.film)?;
-    let params = params_of(&film);
+    Ok(())
+}
+
+/// `film look`: the frame state at each of the comma-separated `times`, limited to the
+/// fields the prefixes pick.
+pub fn look_at(loaded: &Loaded, times: &str, prefixes: &[String]) -> Result<Look, Failure> {
+    check_prefixes(prefixes)?;
+    let film = need(&loaded.film)?;
+    let params = params_of(film);
     let anchors = lenient();
     let want = |name: &str| prefixes.is_empty() || prefixes.iter().any(|p| name.starts_with(p));
     let mut out = String::new();
+    let mut frames = Vec::new();
     for t in times.split(',') {
         let t: f64 = t
             .trim()
             .parse()
             .map_err(|_| format!("`{t}` is not a time in seconds"))?;
-        let frame = state_at(&film, t, &params, &anchors).map_err(|p| p.to_string())?;
+        let frame = state_at(film, t, &params, &anchors).map_err(|p| p.to_string())?;
+        let mut values = BTreeMap::new();
         write!(out, "t={} shot={}", num(frame.t), frame.shot).unwrap();
         for path in SCALARS {
             let (vector, axis) = match path.rsplit_once('.') {
@@ -552,18 +734,27 @@ fn look(args: &[String]) -> Res {
                 _ => (None, ""),
             };
             match vector {
-                Some(v) if axis == "x" && want(v) => write!(
-                    out,
-                    " {v}=[{}, {}]",
-                    num(frame.get(path)),
-                    num(frame.get(&format!("{v}.y")))
-                )
-                .unwrap(),
+                Some(v) if axis == "x" && want(v) => {
+                    let y = format!("{v}.y");
+                    write!(
+                        out,
+                        " {v}=[{}, {}]",
+                        num(frame.get(path)),
+                        num(frame.get(&y))
+                    )
+                    .unwrap();
+                    values.insert(path.to_string(), frame.get(path));
+                    values.insert(y.clone(), frame.get(&y));
+                }
                 Some(_) => {}
-                None if want(path) => write!(out, " {path}={}", num(frame.get(path))).unwrap(),
+                None if want(path) => {
+                    write!(out, " {path}={}", num(frame.get(path))).unwrap();
+                    values.insert(path.to_string(), frame.get(path));
+                }
                 None => {}
             }
         }
+        let mut titles = Vec::new();
         if want("titles") {
             for title in &frame.titles {
                 write!(
@@ -575,9 +766,11 @@ fn look(args: &[String]) -> Res {
                 )
                 .unwrap();
             }
+            titles = frame.titles.clone();
         }
+        let mut script = None;
         if prefixes.iter().any(|p| "script".starts_with(p.as_str())) {
-            let s = script_at(&film, frame.t, &params, &anchors).map_err(|p| p.to_string())?;
+            let s = script_at(film, frame.t, &params, &anchors).map_err(|p| p.to_string())?;
             if let Some([x, y]) = s.pointer {
                 write!(out, " pointer=[{}, {}]", num(x), num(y)).unwrap();
             }
@@ -587,11 +780,20 @@ fn look(args: &[String]) -> Res {
             if !s.fired.is_empty() {
                 write!(out, " fired: {}", s.fired.join(", ")).unwrap();
             }
+            script = Some(s);
         }
         out.push('\n');
+        frames.push(Looked {
+            t: frame.t,
+            shot: frame.shot.clone(),
+            values,
+            titles,
+            script,
+        });
     }
-    say(out);
-    Ok(0)
+    let mut o = Out::default();
+    o.say(out);
+    Ok(Look { text: o.0, frames })
 }
 
 /// The last version of a film that `film` saw check clean, kept in `.film/` beside it, so
@@ -615,35 +817,63 @@ fn remember_clean(path: &str, text: &str) {
 fn check_cmd(args: &[String]) -> Res {
     let (path, _) = film_arg(args)?;
     let loaded = load(path)?;
-    let film = match loaded.film {
+    let checked = check_film(path, &loaded);
+    print!("{}", checked.text);
+    Ok(if checked.ok { 0 } else { 1 })
+}
+
+/// What `film check` prints, and the problems it found.
+pub struct Checked {
+    pub text: String,
+    pub ok: bool,
+    pub problems: Vec<Problem>,
+}
+
+/// `film check`: every problem, or `ok` and what changed on screen since the last clean
+/// check. A clean check is remembered beside the film (see `last_clean`).
+pub fn check_film(path: &str, loaded: &Loaded) -> Checked {
+    let mut o = Out::default();
+    let film = match &loaded.film {
         Ok(f) => f,
         Err(e) => {
-            say(e);
-            return Ok(1);
+            o.say(e.to_string());
+            return Checked {
+                text: o.0,
+                ok: false,
+                problems: vec![e.clone()],
+            };
         }
     };
-    let problems = check(&film, None);
+    let problems = check(film, None);
     if !problems.is_empty() {
         for p in &problems {
-            say(p.to_string());
+            o.say(p.to_string());
         }
-        return Ok(1);
+        return Checked {
+            text: o.0,
+            ok: false,
+            problems,
+        };
     }
-    say("ok");
+    o.say("ok");
     let before = std::fs::read_to_string(last_clean(path)).ok();
     if let Some(before) = before.filter(|b| *b != loaded.text)
         && let Ok(old) = Film::from_json(&before)
         && let Ok(old_doc) = Doc::parse(&before)
     {
-        say("since the last clean check:");
-        match effect((&old, &old_doc.root), (&film, &loaded.doc.root), 10) {
-            Ok(lines) if lines.is_empty() => say("  no on-screen change"),
-            Ok(lines) => lines.iter().for_each(|l| say(format!("  {l}"))),
-            Err(e) => say(format!("  (cannot compare: {e})")),
+        o.say("since the last clean check:");
+        match effect((&old, &old_doc.root), (film, &loaded.doc.root), 10) {
+            Ok(lines) if lines.is_empty() => o.say("  no on-screen change"),
+            Ok(lines) => lines.iter().for_each(|l| o.say(format!("  {l}"))),
+            Err(e) => o.say(format!("  (cannot compare: {e})")),
         }
     }
     remember_clean(path, &loaded.text);
-    Ok(0)
+    Checked {
+        text: o.0,
+        ok: true,
+        problems: Vec::new(),
+    }
 }
 
 fn fmt_cmd(args: &[String]) -> Res {
@@ -664,10 +894,10 @@ fn fmt_cmd(args: &[String]) -> Res {
 fn dump_cmd(args: &[String]) -> Res {
     let (path, rest) = film_arg(args)?;
     let loaded = load(path)?;
-    let film = need(loaded.film)?;
-    let params = params_of(&film);
+    let film = need(&loaded.film)?;
+    let params = params_of(film);
     let anchors = lenient();
-    let (_, action_times) = timings(&film, &params, &anchors).map_err(|p| p.to_string())?;
+    let (_, action_times) = timings(film, &params, &anchors).map_err(|p| p.to_string())?;
     let raw_actions = loaded
         .doc
         .root
@@ -726,17 +956,37 @@ fn diff_cmd(args: &[String]) -> Res {
         return Err("usage: diff <a.json> <b.json>".into());
     };
     let (la, lb) = (load(a)?, load(b)?);
-    let fa = need(la.film)?;
-    let fb = need(lb.film)?;
-    let lines = effect((&fa, &la.doc.root), (&fb, &lb.doc.root), usize::MAX)?;
+    let diffed = diff_films(&la, &lb)?;
+    print!("{}", diffed.text);
+    Ok(if diffed.same { 0 } else { 1 })
+}
+
+/// What `film diff` prints.
+pub struct Diffed {
+    pub text: String,
+    pub same: bool,
+}
+
+/// `film diff`: what differs between two films, as a viewer would see it.
+pub fn diff_films(la: &Loaded, lb: &Loaded) -> Result<Diffed, Failure> {
+    let fa = need(&la.film)?;
+    let fb = need(&lb.film)?;
+    let lines = effect((fa, &la.doc.root), (fb, &lb.doc.root), usize::MAX)?;
+    let mut o = Out::default();
     if lines.is_empty() {
-        say("same");
-        return Ok(0);
+        o.say("same");
+        return Ok(Diffed {
+            text: o.0,
+            same: true,
+        });
     }
     for l in lines {
-        say(l);
+        o.say(l);
     }
-    Ok(1)
+    Ok(Diffed {
+        text: o.0,
+        same: false,
+    })
 }
 
 // ---------------------------------------------------------------- effect
@@ -1670,8 +1920,22 @@ fn said_path(path: &str) -> PathBuf {
     last_clean(path).with_extension("said")
 }
 
+/// What `film apply` and `film shift` print, whether the file was written, and the
+/// problems the film has after the edits (`new` are those it did not have before).
+pub struct Committed {
+    pub text: String,
+    pub written: bool,
+    pub problems: Vec<Problem>,
+    pub new: Vec<Problem>,
+}
+
 /// Apply, load, check against the film as it was, and write only if nothing new broke.
-fn commit(path: &str, loaded: Loaded, edits: &[Edit], opts: &WriteOpts) -> Res {
+fn commit(
+    path: &str,
+    loaded: &Loaded,
+    edits: &[Edit],
+    opts: &WriteOpts,
+) -> Result<Committed, Failure> {
     let mut doc = Doc {
         root: loaded.doc.root.clone(),
     };
@@ -1680,30 +1944,41 @@ fn commit(path: &str, loaded: Loaded, edits: &[Edit], opts: &WriteOpts) -> Res {
     let text = doc.text();
     let before: Vec<String> = match &loaded.film {
         Ok(f) => check(f, None).iter().map(ToString::to_string).collect(),
-        Err(e) => vec![e.clone()],
+        Err(e) => vec![e.to_string()],
     };
-    let (after_film, after) = match Film::from_json(&text) {
+    let (after_film, after_problems) = match Film::from_json(&text) {
         Ok(f) => {
-            let problems: Vec<String> = check(&f, None).iter().map(ToString::to_string).collect();
+            let problems = check(&f, None);
             (Some(f), problems)
         }
-        Err(p) => (None, vec![p.to_string()]),
+        Err(p) => (None, vec![p]),
     };
+    let after: Vec<String> = after_problems.iter().map(ToString::to_string).collect();
+    let new_problems: Vec<Problem> = after_problems
+        .iter()
+        .filter(|p| !before.contains(&p.to_string()))
+        .cloned()
+        .collect();
     let new: Vec<&String> = after.iter().filter(|p| !before.contains(p)).collect();
     if !new.is_empty() && !opts.force {
         let mut msg = String::from("refused, nothing written:");
         for p in &new {
             write!(msg, "\n{p}").unwrap();
         }
-        return Err(msg);
+        return Err(Failure {
+            msg,
+            problems: new_problems,
+        });
     }
     let mut out = String::new();
+    let mut written = false;
     if text == loaded.text {
         out.push_str("no change to the file\n");
     } else if opts.dry {
         out.push_str("dry run, nothing written\n");
     } else {
         std::fs::write(path, &text).map_err(|e| format!("{path}: {e}"))?;
+        written = true;
         writeln!(out, "wrote {}", file_name(path)).unwrap();
     }
     for n in &applied.notes {
@@ -1790,9 +2065,21 @@ fn commit(path: &str, loaded: Loaded, edits: &[Edit], opts: &WriteOpts) -> Res {
             write!(out, "\n  {p}").unwrap();
         }
     }
-    say(out);
-    // A write that adds no problem succeeds, even while older ones remain.
-    Ok(if new.is_empty() { 0 } else { 1 })
+    let mut o = Out::default();
+    o.say(out);
+    Ok(Committed {
+        text: o.0,
+        written,
+        problems: after_problems,
+        new: new_problems,
+    })
+}
+
+/// Print a write's report; a write that adds no problem succeeds, even while older ones
+/// remain.
+fn report(c: Committed) -> Res {
+    print!("{}", c.text);
+    Ok(if c.new.is_empty() { 0 } else { 1 })
 }
 
 fn file_name(path: &str) -> String {
@@ -1811,9 +2098,78 @@ fn apply_cmd(args: &[String]) -> Res {
             "usage: apply <film> <ops> [--dry] [--force]   (one op or a list, inline, @file or - for stdin)\n{OPS_HELP}"
         ));
     };
-    let edits = parse_ops(&read_arg(ops)?)?;
+    let edits = Ops::parse(&read_arg(ops)?)?;
     let loaded = load(path)?;
-    commit(path, loaded, &edits, &opts)
+    report(apply_ops(path, &loaded, &edits, opts.dry, opts.force)?)
+}
+
+/// Edits parsed from JSON ops (see `film help`), ready to apply.
+pub struct Ops(Vec<Edit>);
+
+impl Ops {
+    /// One JSON op, a JSON list of them, or one op per line.
+    pub fn parse(src: &str) -> Result<Ops, String> {
+        parse_ops(src).map(Ops)
+    }
+}
+
+/// `film apply`: apply the ops to the film at `path` (as `loaded`), check, and write
+/// unless `dry`, or unless it adds a problem and not `force`.
+pub fn apply_ops(
+    path: &str,
+    loaded: &Loaded,
+    ops: &Ops,
+    dry: bool,
+    force: bool,
+) -> Result<Committed, Failure> {
+    commit(path, loaded, &ops.0, &WriteOpts { dry, force })
+}
+
+/// `film shift`: move everything at or after `t0` by `by` seconds.
+pub fn shift_film(
+    path: &str,
+    loaded: &Loaded,
+    t0: f64,
+    by: f64,
+    dry: bool,
+    force: bool,
+) -> Result<Committed, Failure> {
+    if let Err(e) = &loaded.film {
+        return Err(format!("the film does not load: {e}").into());
+    }
+    commit(path, loaded, &[Edit::Shift(t0, by)], &WriteOpts { dry, force })
+}
+
+/// The film's params, as `film.params` gives them.
+pub struct ParamList {
+    pub text: String,
+    pub params: BTreeMap<String, Param>,
+}
+
+/// Each param, one per line: `name value [min..max] step s unit u "label"`.
+pub fn params_list(loaded: &Loaded) -> Result<ParamList, Failure> {
+    let film = need(&loaded.film)?;
+    let mut o = Out::default();
+    if film.params.is_empty() {
+        o.say("no params");
+    }
+    for (k, p) in &film.params {
+        let mut line = format!("{k} {} [{}..{}]", num(p.value), num(p.min), num(p.max));
+        if let Some(s) = p.step {
+            write!(line, " step {}", num(s)).unwrap();
+        }
+        if let Some(u) = &p.unit {
+            write!(line, " unit {u}").unwrap();
+        }
+        if !p.label.is_empty() {
+            write!(line, " \"{}\"", p.label).unwrap();
+        }
+        o.say(line);
+    }
+    Ok(ParamList {
+        text: o.0,
+        params: film.params.clone(),
+    })
 }
 
 fn parse_ops(src: &str) -> Result<Vec<Edit>, String> {
@@ -2389,8 +2745,5 @@ fn shift_cmd(args: &[String]) -> Res {
     let t0: f64 = t0.parse().map_err(|_| format!("`{t0}` is not a time"))?;
     let by: f64 = by.parse().map_err(|_| format!("`{by}` is not seconds"))?;
     let loaded = load(path)?;
-    if let Err(e) = &loaded.film {
-        return Err(format!("the film does not load: {e}"));
-    }
-    commit(path, loaded, &[Edit::Shift(t0, by)], &opts)
+    report(shift_film(path, &loaded, t0, by, opts.dry, opts.force)?)
 }
