@@ -5605,7 +5605,38 @@ html[data-route="results"] .grid-results { display: block; }
 .count-after, html.did-capture .count-before { display: none; }
 html.did-capture .count-after { display: inline; }
 .search-open, html.did-search-click .search-rest { display: none; }
-html.did-search-click .search-open { display: block; }
+html.did-search-click .search-open { display: flex; }
+
+/* Opening the search field. inkling flies only the glass backing from the resting pill's
+   box (784,19 114x34) to the field's (488,11 700x50) with a WAAPI transform, 300ms on
+   cubic-bezier(0.2,0,0,1); the query enters 16px from the right after 90ms and the hint
+   16px from the left after 130ms, both fading in. The eyes' own entrance is in their
+   sprite sheet, so their span does not move here. The twin fires the film's click at the
+   previous 24 fps frame (14.6667s for the click at 14.7s), hence the 1/30s lead.
+   --enter is the bezier at --enter-x: two Newton steps from a cube-root guess solve
+   x(s) = 0.6s(1-s)^2 + s^3 for s, then y = 3s^2 - 2s^3 (error under 0.004). */
+.search-open > [data-bench="search-surface"], .search-open [data-anchor="search-field"], .search-open kbd {
+  --enter-x: clamp(0, calc((var(--since-search-click) + 0.033333 - var(--enter-delay, 0)) / 0.3), 1);
+  --enter-s0: pow(var(--enter-x), 0.333333);
+  --enter-s1: clamp(0, calc(var(--enter-s0) - (0.6 * var(--enter-s0) - 1.2 * pow(var(--enter-s0), 2) + 1.6 * pow(var(--enter-s0), 3) - var(--enter-x)) / (0.6 - 2.4 * var(--enter-s0) + 4.8 * pow(var(--enter-s0), 2))), 1);
+  --enter-s2: clamp(0, calc(var(--enter-s1) - (0.6 * var(--enter-s1) - 1.2 * pow(var(--enter-s1), 2) + 1.6 * pow(var(--enter-s1), 3) - var(--enter-x)) / (0.6 - 2.4 * var(--enter-s1) + 4.8 * pow(var(--enter-s1), 2))), 1);
+  --enter: calc(3 * pow(var(--enter-s2), 2) - 2 * pow(var(--enter-s2), 3));
+}
+.search-open > [data-bench="search-surface"] {
+  transform: translate(calc((1 - var(--enter)) * 296px), calc((1 - var(--enter)) * 8px))
+    scale(calc(0.162857 + 0.837143 * var(--enter)), calc(0.68 + 0.32 * var(--enter)));
+  border-radius: calc(104.386px - 84.386px * var(--enter)) / calc(25px - 5px * var(--enter));
+}
+.search-open [data-anchor="search-field"] {
+  --enter-delay: 0.09;
+  opacity: var(--enter);
+  transform: translateX(calc((1 - var(--enter)) * 16px));
+}
+.search-open kbd {
+  --enter-delay: 0.13;
+  opacity: var(--enter);
+  transform: translateX(calc((1 - var(--enter)) * -16px));
+}
 
 /* inkling's card entrance is opacity and an 8px rise over 240ms, with the same
    ease-out cubic on both channels. Delays are proportional to distance from the
