@@ -521,6 +521,9 @@ impl BaseDocument {
         };
 
         let root_element_id = crate::taffy_node_id(self.root_element().id);
+        // Boxes snap to device pixels, as in browsers, not to whole CSS px.
+        #[cfg(not(feature = "writing-mode"))]
+        let scale = self.viewport.scale();
 
         // println!("\n\nRESOLVE LAYOUT\n===========\n");
 
@@ -538,7 +541,9 @@ impl BaseDocument {
         #[cfg(feature = "writing-mode")]
         state.physicalise_and_round_layout(root_element_id);
         #[cfg(not(feature = "writing-mode"))]
-        taffy::round_layout(&mut state, root_element_id);
+        taffy::round_layout_to_device_pixels(&mut state, root_element_id, scale);
+        #[cfg(not(feature = "writing-mode"))]
+        state.store_content_box_subpixel_offsets(root_element_id);
 
         // println!("\n\n");
         // taffy::print_tree(self, root_node_id)

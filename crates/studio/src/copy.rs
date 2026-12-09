@@ -978,13 +978,14 @@ fn anchor_boxes_from_painted(
 
 /// An anchor's border box from its unrounded layout, in device px.
 ///
-/// Taffy rounds every box to whole CSS px down the layout tree (`round(abs + location) -
-/// round(abs)`). A browser keeps sub-pixel layout and snaps only at paint. An anchor stands
-/// for where the app has the element: the film's targets are the app's own
-/// `getBoundingClientRect`, and a sprite sheet places recorded frames against the box. On
-/// the rounded box, an element laid out at y 24.72 sits at 25, and every frame drawn there
-/// is 0.28 CSS px low. The probe's transform maps the rounded box at the local origin, so
-/// the unrounded box is that box moved by what rounding took off the absolute position.
+/// Layout snaps every box to whole device px down the tree (`round(abs + location) -
+/// round(abs)` in device px), as a browser snaps box edges at paint. An anchor stands for
+/// where the app has the element: the film's targets are the app's own
+/// `getBoundingClientRect`, which keeps sub-pixel layout, and a sprite sheet places recorded
+/// frames against the box. At scale 2, an element laid out at y 24.72 paints from device y 49
+/// (CSS 24.5); its anchor box starts at 49.44. The probe's transform maps the snapped box at
+/// the local origin, so the unrounded box is that box moved by what snapping took off the
+/// absolute position.
 fn unrounded_border_box(
     document: &blitz_html::HtmlDocument,
     node_id: NodeId,
@@ -1002,7 +1003,8 @@ fn unrounded_border_box(
     }
     let size = tree[node_id].unrounded_layout().size;
     let s = f64::from(scale);
-    let (dx, dy) = (f64::from(x - x.round()), f64::from(y - y.round()));
+    let snap = |v: f32| (v * scale).round() / scale;
+    let (dx, dy) = (f64::from(x - snap(x)), f64::from(y - snap(y)));
     let local = Rect::new(
         dx * s,
         dy * s,

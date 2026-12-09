@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Boxes laid out at fractional CSS px snap their edges to device pixels, as in Chromium, not
+     to whole CSS px. At scale 2 the bands below end at y 10.3, 20.6, 30.9 and 41.2, so Chromium
+     paints their edges at device rows 21, 41, 62 and 82; rounded in CSS px they would land on
+     20, 42, 62 and 82. The columns do the same horizontally, and the bordered box keeps a
+     one-device-px border at a fractional offset. -->
+<style>
+  body { margin: 0; background: #fff; }
+  .band { height: 10.3px; width: 40px; }
+  .r { background: #f00; }
+  .g { background: #0f0; }
+  .b { background: #00f; }
+  .row { display: flex; height: 6px; }
+  .col { width: 7.3px; }
+  .frame { margin: 1.3px 0 0 2.2px; width: 10px; height: 4.6px; border: 0.5px solid #000; background: #ff0; }
+</style>
+<div class="band r"></div>
+<div class="band g"></div>
+<div class="band b"></div>
+<div class="band r"></div>
+<div class="row"><div class="col r"></div><div class="col g"></div><div class="col b"></div><div class="col r"></div></div>
+<div class="frame"></div>

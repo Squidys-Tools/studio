@@ -996,3 +996,82 @@ fn anchor_boxes_keep_sub_pixel_layout() {
     let copy = studio::copy::render(&path, 200, 80, 2.0);
     assert_eq!(anchor(&copy, "eyes").border_box, [200.0, 49.4375, 244.0, 94.5625]);
 }
+
+fn fixture_at(name: &str, w: u32, h: u32, scale: f32) -> Raster {
+    render(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/renderer")
+            .join(name),
+        w,
+        h,
+        scale,
+    )
+}
+
+/// Where the pixel's colour changes along a column (`x` fixed) or a row (`y` fixed).
+fn edges(r: &Raster, along: impl Iterator<Item = (u32, u32)>) -> Vec<u32> {
+    let mut edges = Vec::new();
+    let mut previous = None;
+    for (i, (x, y)) in along.enumerate() {
+        let p = r.pixel(x, y);
+        if previous.is_some_and(|q| q != p) {
+            edges.push(i as u32);
+        }
+        previous = Some(p);
+    }
+    edges
+}
+
+#[test]
+fn boxes_snap_to_device_pixels() {
+    // Expected values are Electron 45's (Chromium) pixels at device scale factor 2, where this
+    // fixture renders pixel-identical. Rounded to whole CSS px, the bands would end at 20 and 42
+    // and the columns at 14 and 30, and the 0.5px border would round away.
+    let r = fixture_at("subpixel-layout.html", 60, 60, 2.0);
+    assert_eq!(edges(&r, (0..94).map(|y| (10, y))), [21, 41, 62]);
+    assert_eq!(edges(&r, (0..70).map(|x| (x, 85))), [15, 29, 44, 58]);
+    // The bordered box: 1 device px of border on every side, rows 97..108 and columns 4..26.
+    assert_eq!(edges(&r, (94..112).map(|y| (10, y))), [3, 4, 13, 14]);
+    assert_eq!(edges(&r, (0..32).map(|x| (x, 100))), [4, 5, 25, 26]);
+    assert_eq!(r.pixel(4, 97), [0, 0, 0, 255]);
+    assert_eq!(r.pixel(10, 102), [255, 255, 0, 255]);
+}
+
+/// The first device row with ink, and the ink's mean x, in a cell of `subpixel-text.html`.
+fn ink(r: &Raster, x0: u32, y0: u32) -> (u32, f64) {
+    let (mut top, mut mass, mut moment) = (None, 0.0, 0.0);
+    for y in y0..y0 + 40 {
+        for x in x0..x0 + 100 {
+            let v = 255.0 - f64::from(r.pixel(x, y)[0]);
+            if v > 0.0 {
+                top.get_or_insert(y - y0);
+                mass += v;
+                moment += v * f64::from(x - x0);
+            }
+        }
+    }
+    (top.expect("ink"), moment / mass)
+}
+
+#[test]
+fn text_paints_from_sub_pixel_layout() {
+    // Measured in Electron 45 at device scale factor 2: the ink starts at rows 6, 7, 7 and 8 for
+    // tops of 0, 0.25, 0.5 and 0.75px, and lefts of 0.25 and 0.75px move it by 0.5 and 1.5 device
+    // px. Layout rounded to whole CSS px gives rows 6, 6, 8, 8 and moves of 0 and 2.
+    let r = fixture_at("subpixel-text.html", 260, 60, 2.0);
+    let tops: Vec<u32> = [0, 120, 240, 360]
+        .iter()
+        .map(|&x| ink(&r, x, 0).0)
+        .collect();
+    assert_eq!(tops, [6, 7, 7, 8]);
+    let (_, rest) = ink(&r, 0, 60);
+    for (x0, moved) in [(120, 0.5), (240, 1.5)] {
+        let (top, x) = ink(&r, x0, 60);
+        assert_eq!(top, 6);
+        assert!(
+            (x - rest - moved).abs() < 0.1,
+            "ink at left {x0} moved {} device px",
+            x - rest
+        );
+    }
+}

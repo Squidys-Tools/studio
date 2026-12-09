@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Text paints from its unrounded layout position, as in Chromium: at scale 2 its baseline snaps
+     to device rows and its glyphs keep quarter-pixel x. Measured in Electron 45 at device scale
+     factor 2, the ink of the first row's cells starts at device rows 6, 7, 7 and 8 (offsets of
+     0, 0.5, 1 and 1.5 device px), and the second row's lefts of 0.25 and 0.75px move the ink by
+     0.5 and 1.5 device px. Layout rounded to whole CSS px gives rows 6, 6, 8, 8 and moves by 0
+     and 2. -->
+<style>
+  body { margin: 0; background: #fff; font: 13px/16px Arial, sans-serif; color: #000; }
+  .cell { position: absolute; width: 60px; height: 20px; }
+</style>
+<div class="cell" style="left: 0; top: 0">HIH</div>
+<div class="cell" style="left: 60px; top: 0.25px">HIH</div>
+<div class="cell" style="left: 120px; top: 0.5px">HIH</div>
+<div class="cell" style="left: 180px; top: 0.75px">HIH</div>
+<div class="cell" style="left: 0; top: 30px">HIH</div>
+<div class="cell" style="left: 60.25px; top: 30px">HIH</div>
+<div class="cell" style="left: 120.75px; top: 30px">HIH</div>
