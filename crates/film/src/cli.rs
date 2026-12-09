@@ -179,7 +179,8 @@ fn lenient() -> Anchors {
     }
 }
 
-fn need(film: &Result<Film, Problem>) -> Result<&Film, String> {
+/// The film, or why it does not load.
+pub fn need(film: &Result<Film, Problem>) -> Result<&Film, String> {
     film.as_ref()
         .map_err(|e| format!("the film does not load: {e}"))
 }
