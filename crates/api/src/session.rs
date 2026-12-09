@@ -47,6 +47,19 @@ struct Stamp {
     len: u64,
 }
 
+/// A failure reading or writing the film at `path`, naming it as the client did
+/// (`name: ...`), as the CLI names the path it was given.
+fn as_named(mut f: Failure, path: &Path, name: &str) -> Failure {
+    if let Some(rest) = path
+        .to_str()
+        .and_then(|p| f.message.strip_prefix(p))
+        .and_then(|r| r.strip_prefix(": "))
+    {
+        f.message = format!("{name}: {rest}");
+    }
+    f
+}
+
 fn stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
     Some(Stamp {
@@ -259,7 +272,9 @@ impl Session {
     pub fn film(&self, name: &str) -> Result<(String, Arc<Loaded>), Failure> {
         let path = self.resolve(name);
         let mut films = self.films.lock().unwrap();
-        let loaded = self.entry(&mut films, &path)?;
+        let loaded = self
+            .entry(&mut films, &path)
+            .map_err(|f| as_named(f, &path, name))?;
         Ok((Self::path_str(&path)?.to_string(), loaded))
     }
 
@@ -273,8 +288,10 @@ impl Session {
     ) -> Result<T, Failure> {
         let path = self.resolve(name);
         let mut films = self.films.lock().unwrap();
-        let loaded = self.entry(&mut films, &path)?;
-        let (out, written) = write(Self::path_str(&path)?, &loaded)?;
+        let (out, written) = self
+            .entry(&mut films, &path)
+            .and_then(|loaded| write(Self::path_str(&path)?, &loaded))
+            .map_err(|f| as_named(f, &path, name))?;
         if written {
             films.remove(&path);
             // A film that no longer parses as JSON is dropped; the next read says why.

@@ -194,7 +194,14 @@ fn a_missing_film_fails_with_the_cli_message() {
     let root = temp_root("missing");
     let s = session(&root, api::standard());
     let c = Client::new(&s);
+    // Named as the client named it, as `film check films/none.json` in the root says.
     let e = c.err("film.check", json!({"film": "films/none.json"}));
     assert_eq!(e.code, 1);
-    assert!(e.message.contains("none.json"), "{e:?}");
+    assert!(e.message.starts_with("films/none.json: "), "{e:?}");
+    let e = c.err(
+        "film.apply",
+        json!({"film": "films/none.json", "ops": {"set": "base.dof.blur", "value": 0.01}}),
+    );
+    assert_eq!(e.code, 1);
+    assert!(e.message.starts_with("films/none.json: "), "{e:?}");
 }
