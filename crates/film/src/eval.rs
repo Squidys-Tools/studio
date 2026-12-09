@@ -685,6 +685,9 @@ pub struct ClickState {
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct ScriptState {
     pub pointer: Option<[f64; 2]>,
+    /// Whether the pointer has produced mouse input. A film's parked starting pointer is
+    /// visual only; the first emitted move is what starts hover hit-testing in the app.
+    pub pointer_input: bool,
     pub typed: BTreeMap<String, String>,
     pub scroll: BTreeMap<String, f64>,
     /// Human-readable instant events (`click save`, `key Enter`, ...), in time order.
@@ -759,9 +762,14 @@ pub fn script_at(
         };
         let to = vec2(to, format!("script.actions[{i}].to"))?;
         let from = state.pointer.unwrap_or(to);
-        // The next move starts from wherever this one has reached by then.
+        // The next move starts from wherever this one has reached by then. The recorder
+        // hit-tests once the interpolated input has moved more than 0.05 CSS px, and
+        // hover then persists.
         let until = pointers.get(n + 1).map_or(t, |next| next.0.min(t));
         let k = eased(until - at, *duration);
+        if (to[0] - from[0]).hypot(to[1] - from[1]) * k > 0.05 {
+            state.pointer_input = true;
+        }
         state.pointer = Some([expr::lerp(from[0], to[0], k), expr::lerp(from[1], to[1], k)]);
     }
     for (at, _, action) in &timed {

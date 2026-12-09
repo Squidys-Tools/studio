@@ -156,6 +156,7 @@
     { "at": "shots.found.start", "track": "swell", "note": "found", "gain": 1 }
   ],
   "script": {
+    "pointer": [720, 450],
     "actions": [
       { "at": 0.5, "do": "pointer", "to": [1010, 560], "duration": 1.2 },
       { "at": 11.2, "do": "pointer", "to": [500, 230], "duration": 1.0 },
