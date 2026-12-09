@@ -1,6 +1,6 @@
 //! End to end: `studio serve` on a pipe of its own, two clients, a film read, an apply
-//! that tells both, a job with progress, a cancel, and `server.shutdown` ending the
-//! process. Also `--stdio`.
+//! that tells both, a job with progress, a copy frame asked for twice, a sequence job, a
+//! cancel, and `server.shutdown` ending the process. Also `--stdio`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -143,6 +143,13 @@ async fn serve_two_clients_over_a_pipe() {
     .unwrap();
     write_frames(&root.0.join("ref"), 6, 0);
     write_frames(&root.0.join("cand"), 6, 1);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    std::fs::copy(fixtures.join("copies/play.html"), root.0.join("play.html")).unwrap();
+    std::fs::copy(
+        fixtures.join("film/copy-play.film.json"),
+        root.0.join("play.json"),
+    )
+    .unwrap();
 
     let name = unique("pipe");
     let child = Command::new(STUDIO)
@@ -231,6 +238,36 @@ async fn serve_two_clients_over_a_pipe() {
             .starts_with("twin score: whole mean")
     );
 
+    // A copy frame, and the same again: the same file, reused.
+    let frame = json!({"copy": "play.html", "film": "play.json", "t": 1.0, "width": 300,
+                       "height": 240, "scale": 1});
+    let (first, _) = a.result("copy.frame", frame.clone()).await;
+    assert_eq!(first["reused"], false, "{first}");
+    let path = first["path"].as_str().unwrap();
+    assert!(root.0.join(path).is_file(), "{path}");
+    let (again, _) = a.result("copy.frame", frame).await;
+    assert_eq!((&again["reused"], &again["path"]), (&json!(true), &first["path"]));
+
+    // A short studio job: progress per frame, then its result.
+    let (started, _) = b
+        .result(
+            "copy.sequence",
+            json!({"copy": "play.html", "film": "play.json", "frames": 4, "fps": 4,
+                   "width": 300, "height": 240, "scale": 1, "out": "seq"}),
+        )
+        .await;
+    let seq = started["job"].as_u64().unwrap();
+    let events = b.events_until("job.done").await;
+    assert_eq!(
+        events.iter().filter(|e| e["kind"] == "job.progress").count(),
+        4,
+        "{events:?}"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done["job"], seq);
+    assert_eq!(done["result"]["frames"], 4);
+    assert!(root.0.join("seq/manifest.json").is_file());
+
     // A cancel: the job says so before the answer.
     let (started, _) = a
         .result(
@@ -263,7 +300,11 @@ async fn serve_two_clients_over_a_pipe() {
         .collect();
     assert_eq!(
         statuses,
-        vec![(job, "done".into()), (job2, "cancelled".into())]
+        vec![
+            (job, "done".into()),
+            (seq, "done".into()),
+            (job2, "cancelled".into())
+        ]
     );
 
     // Shutdown: answered, then the process ends and both connections close.
