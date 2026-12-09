@@ -1,0 +1,51 @@
+{
+  "id": "animated",
+  "title": "Animated element fixture",
+  "duration": 2,
+  "base": {
+    "camera.focalLength": 50,
+    "camera.distance": 1000,
+    "camera.elevation": 50,
+    "camera.azimuth": 0,
+    "camera.roll": 0,
+    "camera.target": [
+      100,
+      50
+    ],
+    "dof.focusDistance": 900,
+    "dof.blur": 0,
+    "light.centre": [
+      100,
+      50
+    ],
+    "light.sigma": 500,
+    "light.edge": 0.8,
+    "light.peak": 1,
+    "grade.exposure": 1,
+    "grade.bloom": 0,
+    "grade.shoulder": 1,
+    "grade.vignette": 0,
+    "grade.grain": 0,
+    "grade.fade": 0,
+    "window.subpixel": 1,
+    "window.glassSheen": 0,
+    "window.lift": 0,
+    "twinTime": "t"
+  },
+  "shots": [
+    {
+      "id": "still",
+      "start": 0
+    }
+  ],
+  "script": {
+    "actions": [
+      {
+        "id": "open",
+        "at": 1.0,
+        "do": "key",
+        "key": "o"
+      }
+    ]
+  }
+}
