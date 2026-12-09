@@ -571,10 +571,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             return;
         }
 
-        // Hide elements with a visibility style other than visible
-        if styles.get_inherited_box().visibility != StyloVisibility::Visible {
-            return;
-        }
+        // An element with a visibility other than visible paints nothing of its own, but it
+        // is still laid out and walked: its descendants may set visibility: visible again,
+        // and probes still record its transformed geometry.
+        let hidden = styles.get_inherited_box().visibility != StyloVisibility::Visible;
 
         let effects = styles.get_effects();
         let opacity = effects.opacity;
@@ -687,10 +687,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 transform: screen_transform,
                 border_box: screen_transform.transform_rect_bbox(border_box),
                 paint_box: screen_bbox.intersect(clip_rect),
-                clip: child_clip_rect,
+                clip: clip_rect,
             });
         }
-        let paints_own = self.paints_own_content(node_id);
+        let paints_own = self.paints_own_content(node_id) && !hidden;
         let text_only = self.filter.text_only();
 
         // Compute clip-path (if any) and wrap all rendering in a clip layer
@@ -839,9 +839,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
                                 cx.transform = self.scrolled_transform(node, cx.transform);
                                 if text_only {
-                                    cx.draw_text_input_text(scene, content_position, true);
-                                    cx.draw_inline_layout(scene, content_position, true);
-                                    cx.draw_marker(scene, content_position, true);
+                                    if !hidden {
+                                        cx.draw_text_input_text(scene, content_position, true);
+                                        cx.draw_inline_layout(scene, content_position, true);
+                                        cx.draw_marker(scene, content_position, true);
+                                    }
                                 } else {
                                     if paints_own {
                                         cx.draw_image(scene);
@@ -854,7 +856,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                         cx.draw_text_input_text(scene, content_position, false);
                                         cx.draw_marker(scene, content_position, false);
                                     }
-                                    if paints_own || matches!(self.filter, PaintFilter::Only { .. })
+                                    if paints_own
+                                        || (!hidden && matches!(self.filter, PaintFilter::Only { .. }))
                                     {
                                         cx.draw_inline_layout(scene, content_position, false);
                                     }
