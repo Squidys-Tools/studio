@@ -1,0 +1,13 @@
+[package]
+name = "api"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+film = { path = "../film" }
+schemars = { version = "1.2", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1.42", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization"] }
