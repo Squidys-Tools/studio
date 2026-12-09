@@ -972,3 +972,27 @@ fn copy_check_reports_anchor_overpaint() {
     assert_eq!(warning.overlap_px, 600);
     assert_eq!(warning.count, 1);
 }
+
+#[test]
+fn visibility_hidden_paints_visible_descendants_and_keeps_geometry() {
+    let copy = copy_fixture("visibility-descendant.html", 240, 120);
+    // The hidden element's own background, border and text do not paint.
+    let own = count(&copy.color, 120, 20, 208, 88, |p| {
+        near(p, [0, 0, 255]) || near(p, [255, 0, 0]) || dark(p)
+    });
+    assert_eq!(own, 0, "hidden element painted {own} own pixels");
+    // Its visibility: visible child does, under the ancestor's transform.
+    let child = count(&copy.color, 120, 20, 208, 88, |p| near(p, [0, 170, 0]));
+    assert!(child >= 30 * 30 - 60, "visible child painted {child} px");
+    assert_eq!(count(&copy.color, 0, 0, 120, 120, |p| near(p, [0, 170, 0])), 0);
+    // The anchor's box is where the element is laid out on screen, transform included.
+    assert_eq!(anchor(&copy, "sprite").border_box, [120.0, 20.0, 208.0, 88.0]);
+}
+
+#[test]
+fn anchor_boxes_keep_sub_pixel_layout() {
+    // Device px at scale 2: CSS (100, 24.71875) 22 x 22.5625, the parent's translate included.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/renderer/subpixel-anchor.html");
+    let copy = studio::copy::render(&path, 200, 80, 2.0);
+    assert_eq!(anchor(&copy, "eyes").border_box, [200.0, 49.4375, 244.0, 94.5625]);
+}

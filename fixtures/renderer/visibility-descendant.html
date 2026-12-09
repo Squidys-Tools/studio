@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- visibility: hidden hides an element's own paint, not its subtree: a descendant with
+     visibility: visible still paints, and the hidden element keeps its transformed geometry. -->
+<style>
+  body { margin: 0; background: #fff; }
+  .moved { position: absolute; left: 20px; top: 20px; transform: translateX(100px); }
+  .hidden { visibility: hidden; width: 80px; height: 60px; background: #00f; border: 4px solid #f00; font: 16px sans-serif; }
+  .again { visibility: visible; width: 30px; height: 30px; background: #0a0; }
+</style>
+<div class="moved">
+  <div class="hidden" data-anchor="sprite">hidden<div class="again"></div></div>
+</div>

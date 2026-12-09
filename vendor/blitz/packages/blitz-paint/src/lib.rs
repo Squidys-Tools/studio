@@ -69,7 +69,7 @@ pub struct PaintedNode {
     /// The node's border box unioned with its scrollable overflow, intersected with the
     /// ancestor clip in force when the paint walk reached it.
     pub paint_box: Rect,
-    /// The tightest clip ancestors and the node's own overflow clip apply to its subtree.
+    /// The tightest clip its ancestors apply to the node (its own overflow clip excluded).
     pub clip: Rect,
 }
 

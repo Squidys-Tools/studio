@@ -969,11 +969,47 @@ fn anchor_boxes_from_painted(
         .map(|(node_id, name)| {
             let boxen = painted.iter().find(|p| p.node == node_id).map_or_else(
                 || fallback_geometry(document, node_id, scale, width, height),
-                |p| (rect_array(p.border_box), rect_array(p.clip)),
+                |p| (unrounded_border_box(document, node_id, p, scale), rect_array(p.clip)),
             );
             (name, boxen)
         })
         .collect()
+}
+
+/// An anchor's border box from its unrounded layout, in device px.
+///
+/// Taffy rounds every box to whole CSS px down the layout tree (`round(abs + location) -
+/// round(abs)`). A browser keeps sub-pixel layout and snaps only at paint. An anchor stands
+/// for where the app has the element: the film's targets are the app's own
+/// `getBoundingClientRect`, and a sprite sheet places recorded frames against the box. On
+/// the rounded box, an element laid out at y 24.72 sits at 25, and every frame drawn there
+/// is 0.28 CSS px low. The probe's transform maps the rounded box at the local origin, so
+/// the unrounded box is that box moved by what rounding took off the absolute position.
+fn unrounded_border_box(
+    document: &blitz_html::HtmlDocument,
+    node_id: NodeId,
+    painted: &PaintedNode,
+    scale: f32,
+) -> [f64; 4] {
+    let tree = document.tree();
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    let mut current = Some(node_id);
+    while let Some(id) = current {
+        let location = tree[id].unrounded_layout().location;
+        x += location.x;
+        y += location.y;
+        current = tree[id].layout_parent.get();
+    }
+    let size = tree[node_id].unrounded_layout().size;
+    let s = f64::from(scale);
+    let (dx, dy) = (f64::from(x - x.round()), f64::from(y - y.round()));
+    let local = Rect::new(
+        dx * s,
+        dy * s,
+        (dx + f64::from(size.width)) * s,
+        (dy + f64::from(size.height)) * s,
+    );
+    rect_array(painted.transform.transform_rect_bbox(local))
 }
 
 /// Paint the full-color frame of an already laid-out document, measuring anchors with
@@ -1115,7 +1151,7 @@ pub(crate) fn render_document_copy(
             .expect("anchor name");
         let (border_box, clip) = probe_by_node(*node_id).map_or_else(
             || fallback_geometry(document, *node_id, scale, pw, ph),
-            |p| (rect_array(p.border_box), rect_array(p.clip)),
+            |p| (unrounded_border_box(document, *node_id, &p, scale), rect_array(p.clip)),
         );
         anchors.push(AnchorLayer {
             name,

@@ -148,9 +148,67 @@ struct SpriteFrame {
 
 struct SpriteSheet {
     anchor: String,
+    node: NodeId,
     frames: Vec<SpriteFrame>,
     fps: f64,
-    phase: f64,
+    /// Sheet cell per timeline frame; without one, timeline frame n is cell n.
+    map: Option<Vec<usize>>,
+    /// Cell box relative to the anchor's border box, in CSS px (x, y, width, height).
+    /// Without one, a cell covers the border box exactly.
+    bounds: Option<[f64; 4]>,
+    /// Whether the copy shows the anchor in its current state; see `sprite_shown`.
+    shown: bool,
+}
+
+/// Decodes `data-sprite-map`: comma-separated sheet cells, one per timeline frame, where
+/// `c*n` repeats cell c n times and `a-b` counts from a to b inclusive in either direction.
+fn decode_sprite_map(value: &str) -> Result<Vec<usize>, String> {
+    let mut out = Vec::new();
+    for part in value.split(',').map(str::trim) {
+        let int = |v: &str| v.trim().parse::<usize>().map_err(|_| format!("bad map entry {part:?}"));
+        if let Some((cell, count)) = part.split_once('*') {
+            let (cell, count) = (int(cell)?, int(count)?);
+            if count == 0 {
+                return Err(format!("map entry {part:?} repeats zero times"));
+            }
+            out.extend(std::iter::repeat_n(cell, count));
+        } else if let Some((a, b)) = part.split_once('-') {
+            let (a, b) = (int(a)?, int(b)?);
+            if a <= b {
+                out.extend(a..=b);
+            } else {
+                out.extend((b..=a).rev());
+            }
+        } else {
+            out.push(int(part)?);
+        }
+    }
+    if out.is_empty() {
+        return Err("empty map".into());
+    }
+    Ok(out)
+}
+
+/// Whether the copy currently shows a sprite anchor: neither it nor an ancestor is
+/// `display: none` or fully transparent, and its parent is visible (playback hides the
+/// anchor itself). A sprite plays only while shown; its own frames carry any fade.
+fn sprite_shown(document: &blitz_html::HtmlDocument, node: NodeId) -> bool {
+    use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
+    let tree = document.tree();
+    let Some(parent) = tree[node].parent else { return false };
+    match tree[parent].primary_styles() {
+        Some(styles) if styles.get_inherited_box().visibility == Visibility::Visible => {}
+        _ => return false,
+    }
+    let mut at = Some(node);
+    while let Some(id) = at {
+        let Some(styles) = tree[id].primary_styles() else { return false };
+        if styles.get_box().display.is_none() || styles.get_effects().opacity <= 0.0 {
+            return false;
+        }
+        at = tree[id].parent;
+    }
+    true
 }
 
 fn premultiply(rgba: &mut [u8]) {
@@ -162,9 +220,10 @@ fn premultiply(rgba: &mut [u8]) {
     }
 }
 
-/// Declarative per-anchor sprite sheets. Playback swaps the frame by copy time and
-/// composites it over the cached copy paint, so an animated element never dirties the DOM.
-fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<(NodeId, SpriteSheet)> {
+/// Declarative per-anchor sprite sheets ("Animated elements" in docs/copy-format.md).
+/// Playback swaps the cell by twin time and composites it over the cached copy paint, so an
+/// animated element never dirties the DOM paint.
+fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<SpriteSheet> {
     let mut out = Vec::new();
     for (node, data) in document.tree().iter() {
         let Some(sheet_path) = data.attr(LocalName::from("data-sprite-sheet")) else { continue };
@@ -180,12 +239,27 @@ fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<
         let (cols, rows) = (num("data-sprite-cols"), num("data-sprite-rows"));
         let fps = data
             .attr(LocalName::from("data-sprite-fps"))
-            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| {
+                v.parse::<f64>()
+                    .ok()
+                    .filter(|fps| *fps > 0.0)
+                    .unwrap_or_else(|| panic!("sprite sheet {anchor:?} has a bad data-sprite-fps {v:?}"))
+            })
             .unwrap_or(24.0);
-        let phase = data
-            .attr(LocalName::from("data-sprite-phase"))
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(0.0);
+        let map = data.attr(LocalName::from("data-sprite-map")).map(|value| {
+            decode_sprite_map(value).unwrap_or_else(|e| panic!("sprite sheet {anchor:?} data-sprite-map: {e}"))
+        });
+        let bounds = data.attr(LocalName::from("data-sprite-bounds")).map(|value| {
+            let v = value
+                .split_whitespace()
+                .map(|n| n.parse::<f64>().ok().filter(|n| n.is_finite()))
+                .collect::<Option<Vec<_>>>()
+                .filter(|v| v.len() == 4 && v[2] > 0.0 && v[3] > 0.0)
+                .unwrap_or_else(|| {
+                    panic!("sprite sheet {anchor:?} data-sprite-bounds wants x y width height, got {value:?}")
+                });
+            [v[0], v[1], v[2], v[3]]
+        });
         let path = input.parent().unwrap_or(Path::new(".")).join(sheet_path);
         let image = image::open(&path)
             .unwrap_or_else(|e| panic!("read sprite sheet {}: {e}", path.display()))
@@ -208,7 +282,13 @@ fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<
             premultiply(&mut rgba);
             frames.push(SpriteFrame { width: cell_w, height: cell_h, rgba });
         }
-        out.push((node, SpriteSheet { anchor, frames, fps, phase }));
+        if let Some(map) = &map {
+            assert!(
+                map.iter().all(|&index| index < frames.len()),
+                "sprite sheet {anchor:?} map references a frame outside the sheet"
+            );
+        }
+        out.push(SpriteSheet { anchor, node, frames, fps, map, bounds, shown: false });
     }
     out
 }
@@ -268,14 +348,22 @@ fn sample_sprite(frame: &SpriteFrame, x: f64, y: f64) -> [u16; 4] {
 }
 
 /// Source-over composite one premultiplied sprite at a fractional device-pixel position.
-fn composite_sprite(dst: &mut [u8], dw: u32, dh: u32, frame: &SpriteFrame, x: f64, y: f64, width: f64, height: f64) {
+/// Only device pixels inside `clip` (x0, y0, x1, y1, rounded to whole pixels) are touched.
+fn composite_sprite(
+    dst: &mut [u8],
+    dw: u32,
+    dh: u32,
+    frame: &SpriteFrame,
+    [x, y, width, height]: [f64; 4],
+    clip: [f64; 4],
+) {
     if width <= 0.0 || height <= 0.0 {
         return;
     }
-    let x0 = x.floor().max(0.0) as u32;
-    let y0 = y.floor().max(0.0) as u32;
-    let x1 = (x + width).ceil().min(dw as f64) as u32;
-    let y1 = (y + height).ceil().min(dh as f64) as u32;
+    let x0 = x.floor().max(clip[0].round()).max(0.0) as u32;
+    let y0 = y.floor().max(clip[1].round()).max(0.0) as u32;
+    let x1 = (x + width).ceil().min(clip[2].round()).min(dw as f64).max(0.0) as u32;
+    let y1 = (y + height).ceil().min(clip[3].round()).min(dh as f64).max(0.0) as u32;
     for dy in y0..y1 {
         for dx in x0..x1 {
             let sx = ((dx as f64 + 0.5 - x) * frame.width as f64 / width) - 0.5;
@@ -340,17 +428,21 @@ impl CopyPlayer {
         let reads = read_vars(input, &loaded.html);
         let mut document = loaded.document;
         let root = document.root_element().id;
-        let sprite_nodes = load_sprite_sheets(input, &document);
-        if !sprite_nodes.is_empty() {
+        let mut sprites = load_sprite_sheets(input, &document);
+        if !sprites.is_empty() {
+            // The anchor stays laid out (and probed) but paints nothing of its own; its
+            // children still paint unless they inherit the hidden visibility.
             let mut mutator = document.mutate();
-            for (node, _) in &sprite_nodes {
-                mutator.set_style_property(*node, "visibility", "hidden");
+            for sprite in &sprites {
+                mutator.set_style_property(sprite.node, "visibility", "hidden");
             }
         }
-        let sprites = sprite_nodes.into_iter().map(|(_, sheet)| sheet).collect();
         let pointer = pointer_sprite(scale);
         document.resolve(0.0);
         let boxes = measure_anchor_boxes(&mut document, width, height, scale);
+        for sprite in &mut sprites {
+            sprite.shown = sprite_shown(&document, sprite.node);
+        }
         let anchors = film::Anchors {
             boxes: boxes.clone()
                 .into_iter()
@@ -448,6 +540,11 @@ impl CopyPlayer {
     }
 
     fn update_anchor_boxes(&mut self, boxes: BTreeMap<String, ([f64; 4], [f64; 4])>) {
+        // Boxes change only on a repaint, after styles resolved for the applied state, which
+        // is also all that sprite visibility depends on.
+        for sprite in &mut self.sprites {
+            sprite.shown = sprite_shown(&self.document, sprite.node);
+        }
         self.anchor_boxes_device = boxes.clone();
         self.anchors = film::Anchors {
             boxes: boxes
@@ -484,9 +581,41 @@ impl CopyPlayer {
         out
     }
 
-    fn sprite_index(sheet: &SpriteSheet, twin_time: f64) -> usize {
-        let index = ((twin_time + sheet.phase) * sheet.fps).floor().max(0.0) as usize;
-        index.min(sheet.frames.len() - 1)
+    /// Sheet cell for a twin time: timeline frame floor(t * fps), through the map, held at
+    /// the last frame once the timeline ends.
+    fn sprite_cell(sheet: &SpriteSheet, twin_time: f64) -> usize {
+        // The epsilon keeps t = n / fps on frame n despite float rounding.
+        let index = (twin_time * sheet.fps + 1e-6).floor().max(0.0) as usize;
+        match &sheet.map {
+            Some(map) => map[index.min(map.len() - 1)],
+            None => index.min(sheet.frames.len() - 1),
+        }
+    }
+
+    /// Device-pixel placement (x, y, width, height) and clip of one sheet's cell.
+    fn sprite_placement(&self, sheet: &SpriteSheet) -> Option<([f64; 4], [f64; 4])> {
+        let (border, clip) = self.anchor_boxes_device.get(&sheet.anchor).copied()?;
+        let s = f64::from(self.scale);
+        let rect = match sheet.bounds {
+            Some([x, y, w, h]) => [border[0] + x * s, border[1] + y * s, w * s, h * s],
+            None => [border[0], border[1], border[2] - border[0], border[3] - border[1]],
+        };
+        Some((rect, clip))
+    }
+
+    /// The sheet cell playback shows for an anchor at a twin time in the current applied
+    /// state, or None while the copy hides the anchor. Read after `frame`.
+    #[doc(hidden)]
+    pub fn debug_sprite_cell(&self, anchor: &str, twin_time: f64) -> Option<usize> {
+        let sheet = self.sprites.iter().find(|sheet| sheet.anchor == anchor)?;
+        sheet.shown.then(|| Self::sprite_cell(sheet, twin_time))
+    }
+
+    /// Timeline frames an anchor's sheet covers before it holds its last cell, and its fps.
+    #[doc(hidden)]
+    pub fn debug_sprite_timeline(&self, anchor: &str) -> Option<(usize, f64)> {
+        let sheet = self.sprites.iter().find(|sheet| sheet.anchor == anchor)?;
+        Some((sheet.map.as_ref().map_or(sheet.frames.len(), Vec::len), sheet.fps))
     }
 
     fn overlay_key(&self, frame: &film::Frame, script: &film::ScriptState, base: &Raster) -> u64 {
@@ -499,9 +628,15 @@ impl CopyPlayer {
         let twin_time = frame.get("twinTime");
         for sprite in &self.sprites {
             sprite.anchor.hash(&mut h);
-            Self::sprite_index(sprite, twin_time).hash(&mut h);
-            if let Some((border, _)) = self.anchor_boxes_device.get(&sprite.anchor) {
-                for v in border { v.to_bits().hash(&mut h); }
+            sprite.shown.hash(&mut h);
+            if !sprite.shown {
+                continue;
+            }
+            Self::sprite_cell(sprite, twin_time).hash(&mut h);
+            if let Some((rect, clip)) = self.sprite_placement(sprite) {
+                for v in rect.iter().chain(&clip) {
+                    v.to_bits().hash(&mut h);
+                }
             }
         }
         h.finish()
@@ -521,19 +656,10 @@ impl CopyPlayer {
         }
         let mut rgba = base.rgba.as_ref().clone();
         let twin_time = frame.get("twinTime");
-        for sprite in &self.sprites {
-            let Some((border, _)) = self.anchor_boxes_device.get(&sprite.anchor).copied() else { continue };
-            let frame_image = &sprite.frames[Self::sprite_index(sprite, twin_time)];
-            composite_sprite(
-                &mut rgba,
-                base.width,
-                base.height,
-                frame_image,
-                border[0],
-                border[1],
-                border[2] - border[0],
-                border[3] - border[1],
-            );
+        for sprite in self.sprites.iter().filter(|sprite| sprite.shown) {
+            let Some((rect, clip)) = self.sprite_placement(sprite) else { continue };
+            let cell = &sprite.frames[Self::sprite_cell(sprite, twin_time)];
+            composite_sprite(&mut rgba, base.width, base.height, cell, rect, clip);
         }
         if let Some(pointer) = script.pointer {
             let scale = f64::from(self.scale);
@@ -542,10 +668,13 @@ impl CopyPlayer {
                 base.width,
                 base.height,
                 &self.pointer,
-                (pointer[0] - ARROW_HOTSPOT[0]) * scale,
-                (pointer[1] - ARROW_HOTSPOT[1]) * scale,
-                f64::from(self.pointer.width),
-                f64::from(self.pointer.height),
+                [
+                    (pointer[0] - ARROW_HOTSPOT[0]) * scale,
+                    (pointer[1] - ARROW_HOTSPOT[1]) * scale,
+                    f64::from(self.pointer.width),
+                    f64::from(self.pointer.height),
+                ],
+                [0.0, 0.0, f64::from(base.width), f64::from(base.height)],
             );
         }
         let out = Raster { rgba: Arc::new(rgba), width: base.width, height: base.height, layout_ms: base.layout_ms };
@@ -861,5 +990,19 @@ impl CopyPlayer {
             .filter_map(|(node, _, dynamic, _)| (!dynamic.is_empty()).then_some((node, dynamic)))
             .collect();
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_sprite_map;
+
+    #[test]
+    fn sprite_maps_decode_runs() {
+        assert_eq!(decode_sprite_map("0-3,7*3,2,9-7").unwrap(), [0, 1, 2, 3, 7, 7, 7, 2, 9, 8, 7]);
+        assert_eq!(decode_sprite_map(" 4 , 5 ").unwrap(), [4, 5]);
+        assert!(decode_sprite_map("").is_err());
+        assert!(decode_sprite_map("1,x").is_err());
+        assert!(decode_sprite_map("3*0").is_err());
     }
 }

@@ -308,3 +308,97 @@ fn inkling_copy_follows_the_trailer_script() {
         state["anchor-class:hero-card"]
     );
 }
+
+/// Sheet cells playback shows for (ink-blot, search-eyes) at film time t; None while hidden.
+fn inkling_cells(
+    player: &mut CopyPlayer,
+    film: &film::Film,
+    params: &BTreeMap<String, f64>,
+    t: f64,
+) -> (Option<usize>, Option<usize>) {
+    let (frame, script) = eval(player, film, params, t);
+    player.frame(&frame, &script);
+    let twin = frame.get("twinTime");
+    (player.debug_sprite_cell("ink-blot", twin), player.debug_sprite_cell("search-eyes", twin))
+}
+
+#[test]
+fn inkling_mascot_sprites_follow_their_visible_clock() {
+    let (mut player, film, params) = inkling_player();
+    let mut cells = |t: f64| inkling_cells(&mut player, &film, &params, t);
+    let (m0, e0) = cells(0.0);
+    let (m1, _) = cells(1.0);
+    let (m2, _) = cells(2.0);
+    let (m6, _) = cells(6.0);
+    let (m10, e10) = cells(10.0);
+    assert!(m0.is_some() && m0 != m1 && m1 != m2, "the mascot wakes on the opening macro shot");
+    assert_eq!(m6, m10, "the real sidebar mascot sleeps while no live canvas is visible");
+    assert_eq!((e0, e10), (None, None), "the eyes are not shown before the search click");
+    let (m15, e15) = cells(15.0);
+    let (m20, e20) = cells(20.0);
+    assert!(m15 != m20, "the live search eyes wake the shared mascot clock");
+    assert!(e15.is_some() && e15 != e20, "the eyes play once the search field is shown");
+}
+
+#[test]
+fn inkling_sprite_sheets_cover_the_whole_trailer() {
+    let (player, film, params) = inkling_player();
+    let frames = (film.duration * 24.0).round() as usize;
+    let last_twin = (0..=frames)
+        .map(|n| eval(&player, &film, &params, n as f64 / 24.0).0.get("twinTime"))
+        .fold(0.0, f64::max);
+    for anchor in ["ink-blot", "search-eyes"] {
+        let (len, fps) = player.debug_sprite_timeline(anchor).expect(anchor);
+        let needed = (last_twin * fps + 1e-6).floor() as usize + 1;
+        assert!(len >= needed, "{anchor} covers {len} frames, the trailer needs {needed}: it would freeze");
+    }
+}
+
+fn animated() -> (CopyPlayer, film::Film, BTreeMap<String, f64>) {
+    let src = std::fs::read_to_string(fixture_root().join("fixtures/film/animated.film.json")).unwrap();
+    let film = film::Film::from_json(&src).unwrap();
+    let params = film.resolve_params(&BTreeMap::new()).unwrap();
+    let player = CopyPlayer::load(&fixture_root().join("fixtures/copies/animated.html"), 200, 100, 1.0);
+    (player, film, params)
+}
+
+const CELLS: [[u8; 3]; 4] = [[220, 40, 40], [40, 180, 60], [40, 80, 220], [128, 128, 128]];
+
+#[test]
+fn animated_elements_play_their_map_only_while_shown() {
+    let (mut player, film, params) = animated();
+    let mut last: Option<Raster> = None;
+    let mut rasters = 0;
+    for n in 0..48 {
+        let t = n as f64 / 24.0;
+        let r = frame_at(&mut player, &film, &params, t);
+        // spin: map 0*6,1*6,2*6,3 over a 20x20 anchor at (20, 20), then rests on cell 3.
+        let spin = CELLS[(n / 6).min(3)];
+        assert!(near(r.pixel(30, 30), spin), "spin at frame {n}: {:?}", r.pixel(30, 30));
+        assert_eq!(player.debug_sprite_cell("spin", t), Some((n / 6).min(3)));
+        // The anchor's own black paint never shows under the sprite's transparent margin.
+        assert!(near(r.pixel(21, 21), [255, 255, 255]), "spin margin at frame {n}");
+
+        // badge: inside a panel that is display: none until the film's `open` at 1 s; its
+        // cells sit 30px right of the anchor box at (110, 40) and count down 3-0.
+        let open = t >= 1.0;
+        assert_eq!(player.debug_sprite_cell("badge", t).is_some(), open, "badge shown at frame {n}");
+        let badge = r.pixel(150, 50);
+        if open {
+            assert!(near(badge, CELLS[3 - n.min(3)]), "badge at frame {n}: {badge:?}");
+            assert!(near(r.pixel(120, 50), [250, 240, 200]), "badge anchor paints nothing of its own");
+        } else {
+            assert!(near(badge, [255, 255, 255]), "hidden badge at frame {n}: {badge:?}");
+        }
+
+        // The stage uploads only when the raster pointer changes: same cells, same raster.
+        if last.as_ref().is_none_or(|prev| !Arc::ptr_eq(&prev.rgba, &r.rgba)) {
+            rasters += 1;
+        }
+        last = Some(r);
+    }
+    assert_eq!(player.color_renders, 2, "sprites never repaint the DOM; only `open` does");
+    assert_eq!(player.profile.paints, 2);
+    // spin changes at frames 6, 12 and 18; the panel opens at frame 24, where badge shows 3.
+    assert_eq!(rasters, 5, "one upload per visible change");
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- Animated elements: sprite sheets played over anchors (docs/copy-format.md). -->
+<html>
+<head>
+<style>
+  html, body { margin: 0; width: 200px; height: 100px; background: white; }
+  .dot { position: absolute; width: 20px; height: 20px; background: black; }
+  #spin { left: 20px; top: 20px; }
+  #panel { position: absolute; left: 100px; top: 20px; width: 80px; height: 60px; display: none; background: rgb(250, 240, 200); }
+  .did-open #panel { display: block; }
+  #badge { left: 10px; top: 20px; }
+</style>
+</head>
+<body>
+  <!-- Plays from film time 0, then rests on its last cell. -->
+  <div id="spin" class="dot" data-anchor="spin" data-sprite-sheet="assets/animated-dot.png"
+    data-sprite-cols="4" data-sprite-rows="1" data-sprite-fps="24" data-sprite-map="0*6,1*6,2*6,3"></div>
+  <div id="panel">
+    <!-- Shown only once the panel opens; its cell box sits 30px right of the anchor. -->
+    <div id="badge" class="dot" data-anchor="badge" data-sprite-sheet="assets/animated-dot.png"
+      data-sprite-cols="4" data-sprite-rows="1" data-sprite-map="3-0" data-sprite-bounds="30 0 20 20"></div>
+  </div>
+</body>
+</html>
