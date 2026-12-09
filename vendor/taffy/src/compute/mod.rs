@@ -376,10 +376,26 @@ where
 /// In order to prevent innacuracies caused by rounding already-rounded values, we read from `unrounded_layout`
 /// and write to `final_layout`.
 pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
-    return round_layout_inner(tree, node_id, 0.0, 0.0);
+    round_layout_to_device_pixels(tree, node_id, 1.0)
+}
+
+/// Like [`round_layout`], but rounds to whole device pixels: multiples of `1 / scale` layout units.
+///
+/// A browser at a device scale factor of 2 keeps sub-pixel layout and snaps box edges to device
+/// pixels at paint, so a box at y = 24.72 paints from device y 49, not from 25 * 2 = 50.
+pub fn round_layout_to_device_pixels(tree: &mut impl RoundTree, node_id: NodeId, scale: f32) {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    return round_layout_inner(tree, node_id, 0.0, 0.0, scale);
 
     /// Recursive function to apply rounding to all descendents
-    fn round_layout_inner(tree: &mut impl RoundTree, node_id: NodeId, cumulative_x: f32, cumulative_y: f32) {
+    fn round_layout_inner(
+        tree: &mut impl RoundTree,
+        node_id: NodeId,
+        cumulative_x: f32,
+        cumulative_y: f32,
+        scale: f32,
+    ) {
+        let round = |value: f32| round(value * scale) / scale;
         let unrounded_layout = tree.get_unrounded_layout(node_id);
         let mut layout = unrounded_layout;
 
@@ -413,6 +429,7 @@ pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
             unrounded_layout.scrollable_overflow_rect,
             cumulative_x,
             cumulative_y,
+            round,
         );
 
         tree.set_final_layout(node_id, &layout);
@@ -425,7 +442,7 @@ pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
         for index in 0..child_count {
             let child = tree.get_child_id(node_id, index);
             if !tree.is_out_of_flow(child) {
-                round_layout_inner(tree, child, cumulative_x, cumulative_y);
+                round_layout_inner(tree, child, cumulative_x, cumulative_y, scale);
             }
         }
 
@@ -433,7 +450,7 @@ pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
         let hoisted_count = tree.hoisted_child_count(node_id);
         for index in 0..hoisted_count {
             let child = tree.get_hoisted_child_id(node_id, index);
-            round_layout_inner(tree, child, cumulative_x, cumulative_y);
+            round_layout_inner(tree, child, cumulative_x, cumulative_y, scale);
         }
     }
 
@@ -446,6 +463,7 @@ pub fn round_layout(tree: &mut impl RoundTree, node_id: NodeId) {
         unrounded_overflow: crate::tree::ScrollableOverflow,
         cumulative_x: f32,
         cumulative_y: f32,
+        round: impl Fn(f32) -> f32,
     ) {
         let unrounded_rect = unrounded_overflow.rect();
         let round_edge = |offset: f32, edge: f32| {

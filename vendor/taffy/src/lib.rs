@@ -108,6 +108,7 @@ pub use crate::compute::detailed_info::*;
 pub use crate::compute::{
     OofLayoutResult, compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_oof_layout,
     compute_oof_layout_for_area, compute_root_layout, resolve_static_offset, round_layout,
+    round_layout_to_device_pixels,
 };
 #[cfg(feature = "block_layout")]
 #[doc(inline)]

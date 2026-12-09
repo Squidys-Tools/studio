@@ -917,6 +917,54 @@ impl RoundTree for LayoutPassState<'_> {
     }
 }
 
+#[cfg(not(feature = "writing-mode"))]
+impl LayoutPassState<'_> {
+    /// After rounding, record how far it moved each content box, so text paints from its unrounded
+    /// position as in browsers (the `writing-mode` path does this in `physicalise_and_round_layout`).
+    pub(crate) fn store_content_box_subpixel_offsets(&mut self, root: NodeId) {
+        self.store_content_box_subpixel_offsets_inner(root, taffy::Point::ZERO, taffy::Point::ZERO);
+    }
+
+    fn store_content_box_subpixel_offsets_inner(
+        &mut self,
+        node_id: NodeId,
+        parent_pos: taffy::Point<f32>,
+        rounded_parent_pos: taffy::Point<f32>,
+    ) {
+        let unrounded = self.get_unrounded_layout(node_id);
+        let rounded = *self.node_from_id(node_id).final_layout();
+        let pos = parent_pos + unrounded.location;
+        let rounded_pos = rounded_parent_pos + rounded.location;
+        let offset = taffy::Point {
+            x: (pos.x + unrounded.border.left + unrounded.padding.left)
+                - (rounded_pos.x + rounded.border.left + rounded.padding.left),
+            y: (pos.y + unrounded.border.top + unrounded.padding.top)
+                - (rounded_pos.y + rounded.border.top + rounded.padding.top),
+        };
+        if let Some(element) = self.node_from_id_mut(node_id).element_data_mut() {
+            if let Some(inline_layout) = element.inline_layout_data.as_mut() {
+                inline_layout.content_box_subpixel_offset = offset;
+            }
+            if let Some(list_item) = element.list_item_data.as_mut() {
+                list_item.content_box_subpixel_offset = offset;
+            }
+            if let Some(text_input) = element.text_input_data_mut() {
+                text_input.content_box_subpixel_offset = offset;
+            }
+        }
+        for index in 0..self.child_count(node_id) {
+            let child = self.get_child_id(node_id, index);
+            if !self.is_out_of_flow(child) {
+                self.store_content_box_subpixel_offsets_inner(child, pos, rounded_pos);
+            }
+        }
+        for index in 0..self.hoisted_child_count(node_id) {
+            let child = self.get_hoisted_child_id(node_id, index);
+            self.store_content_box_subpixel_offsets_inner(child, pos, rounded_pos);
+        }
+    }
+}
+
 pub(crate) struct TaffyDebugTree<'doc>(pub(crate) &'doc BaseDocument);
 
 impl TaffyDebugTree<'_> {
