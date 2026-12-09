@@ -101,6 +101,45 @@ fn hover_press_and_pointer_reach_the_button() {
 }
 
 #[test]
+fn parked_pointer_draws_an_arrow_without_hovering() {
+    let src = std::fs::read_to_string(fixture_root().join("fixtures/film/copy-play.film.json"))
+        .unwrap()
+        .replace("    \"pointer\": [10, 10],", "    \"pointer\": [30, 30],");
+    assert!(src.contains("\"pointer\": [30, 30]"));
+    let film = film::Film::from_json(&src).unwrap();
+    let params = film.resolve_params(&BTreeMap::new()).unwrap();
+    let mut player = CopyPlayer::load(
+        &fixture_root().join("fixtures/copies/play.html"),
+        300,
+        240,
+        1.0,
+    );
+
+    let parked = frame_at(&mut player, &film, &params, 0.0);
+    assert!(
+        near(parked.pixel(80, 30), [40, 110, 220]),
+        "parked pointer does not hover the button: {:?}",
+        parked.pixel(80, 30)
+    );
+    assert!(
+        !player.debug_state()["anchor-class:button"].contains("is-hover"),
+        "parked pointer leaves the hover class unset: {}",
+        player.debug_state()["anchor-class:button"]
+    );
+    assert!(
+        count(&parked, 30, 30, 52, 62, dark) > 0,
+        "the parked pointer still draws its arrow"
+    );
+
+    let moved = frame_at(&mut player, &film, &params, 0.6);
+    assert!(
+        near(moved.pixel(80, 30), [240, 130, 20]),
+        "the first pointer move starts hover input: {:?}",
+        moved.pixel(80, 30)
+    );
+}
+
+#[test]
 fn unscripted_pointer_draws_no_arrow() {
     let src = std::fs::read_to_string(fixture_root().join("fixtures/film/copy-play.film.json"))
         .unwrap()

@@ -406,6 +406,7 @@ pub struct CopyPlayer {
     composite_key: Option<u64>,
     composite_cache: Option<Raster>,
     last_pointer: Option<[f64; 2]>,
+    last_pointer_input: bool,
     applied_key: Option<u64>,
     color_cache: Option<Raster>,
     /// The recorded commands of the last rasterized color paint and its raster.
@@ -467,6 +468,7 @@ impl CopyPlayer {
             composite_key: None,
             composite_cache: None,
             last_pointer: None,
+            last_pointer_input: false,
             anchors,
             applied_key: None,
             color_cache: None,
@@ -716,7 +718,8 @@ impl CopyPlayer {
 
     fn ensure_applied(&mut self, key: u64, frame: &film::Frame, script: &film::ScriptState) {
         let state_changed = self.applied_key != Some(key);
-        let pointer_changed = self.last_pointer != script.pointer;
+        let pointer_changed = self.last_pointer != script.pointer
+            || self.last_pointer_input != script.pointer_input;
         if !state_changed && !pointer_changed {
             return;
         }
@@ -732,6 +735,7 @@ impl CopyPlayer {
         if state_changed || pointer_changed {
             repaint |= self.apply_interaction(frame, script);
             self.last_pointer = script.pointer;
+            self.last_pointer_input = script.pointer_input;
         }
         if repaint {
             self.color_cache = None;
@@ -757,10 +761,14 @@ impl CopyPlayer {
     /// whether any class actually changed; moving inside one element repaints nothing.
     fn apply_interaction(&mut self, frame: &film::Frame, script: &film::ScriptState) -> bool {
         let active = active_click(script, frame.t).cloned();
-        let hit_chain = script.pointer.map(|pointer| {
-            self.document
-                .elements_from_point(pointer[0] as f32, pointer[1] as f32)
-        });
+        let hit_chain = if script.pointer_input {
+            script.pointer.map(|pointer| {
+                self.document
+                    .elements_from_point(pointer[0] as f32, pointer[1] as f32)
+            })
+        } else {
+            None
+        };
         let active_chain = active.as_ref().map(|click| {
             let target = self.target_node(&click.target);
             let Some(rect) = self.document.get_client_bounding_rect(target) else {

@@ -158,6 +158,9 @@ fn script_state_follows_the_director() {
     assert_eq!(at(20.0).route.as_deref(), Some("results"));
     // The arrow starts at the viewport centre, so the first move leaves from there.
     assert_eq!(at(0.0).pointer, Some([720.0, 450.0]));
+    assert!(!at(0.0).pointer_input);
+    assert!(!at(0.5).pointer_input);
+    assert!(at(0.6).pointer_input);
     // Moves end exactly on their target; the next starts where the last one reached.
     assert_eq!(at(12.2).pointer, Some([500.0, 230.0]));
     let mid = at(14.2).pointer.unwrap();
