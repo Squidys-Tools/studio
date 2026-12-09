@@ -34,9 +34,6 @@ pub struct CopyProfile {
     pub paint: Duration,
 }
 
-// The twin's macOS-like arrow is drawn as a sprite, in twin CSS px, with its hotspot at the tip.
-const ARROW_HOTSPOT: [f64; 2] = [4.5, 1.5];
-
 fn qname(name: &str) -> QualName {
     QualName::new(None, ns!(), LocalName::from(name))
 }
@@ -639,13 +636,22 @@ impl CopyPlayer {
         Some((sheet.map.as_ref().map_or(sheet.frames.len(), Vec::len), sheet.fps))
     }
 
+    /// Where the twin arrow sits. Like the app's capture harness, an unscripted
+    /// pointer rests at the viewport centre; interaction hit-testing still uses only
+    /// the script's pointer, so the resting arrow alone does not hover anything.
+    fn shown_pointer(&self, script: &film::ScriptState) -> [f64; 2] {
+        script.pointer.unwrap_or([
+            f64::from(self.width) / 2.0,
+            f64::from(self.height) / 2.0,
+        ])
+    }
+
     fn overlay_key(&self, frame: &film::Frame, script: &film::ScriptState, base: &Raster) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         Arc::as_ptr(&base.rgba).hash(&mut h);
-        if let Some(pointer) = script.pointer {
-            pointer[0].to_bits().hash(&mut h);
-            pointer[1].to_bits().hash(&mut h);
-        }
+        let pointer = self.shown_pointer(script);
+        pointer[0].to_bits().hash(&mut h);
+        pointer[1].to_bits().hash(&mut h);
         let twin_time = frame.get("twinTime");
         for sprite in &self.sprites {
             sprite.anchor.hash(&mut h);
@@ -666,9 +672,6 @@ impl CopyPlayer {
     /// Composite copy-owned animated sprites and the film pointer over the cached copy paint.
     /// These pixels change at pointer/frame rate; the DOM paint below them does not.
     fn compose_overlays(&mut self, frame: &film::Frame, script: &film::ScriptState, base: Raster) -> Raster {
-        if script.pointer.is_none() && self.sprites.is_empty() {
-            return base;
-        }
         let key = self.overlay_key(frame, script, &base);
         if self.composite_key == Some(key)
             && let Some(cached) = &self.composite_cache
@@ -682,22 +685,21 @@ impl CopyPlayer {
             let cell = &sprite.frames[Self::sprite_cell(sprite, twin_time)];
             composite_sprite(&mut rgba, base.width, base.height, cell, rect, clip);
         }
-        if let Some(pointer) = script.pointer {
-            let scale = f64::from(self.scale);
-            composite_sprite(
-                &mut rgba,
-                base.width,
-                base.height,
-                &self.pointer,
-                [
-                    (pointer[0] - ARROW_HOTSPOT[0]) * scale,
-                    (pointer[1] - ARROW_HOTSPOT[1]) * scale,
-                    f64::from(self.pointer.width),
-                    f64::from(self.pointer.height),
-                ],
-                [0.0, 0.0, f64::from(base.width), f64::from(base.height)],
-            );
-        }
+        let pointer = self.shown_pointer(script);
+        let scale = f64::from(self.scale);
+        composite_sprite(
+            &mut rgba,
+            base.width,
+            base.height,
+            &self.pointer,
+            [
+                pointer[0] * scale,
+                pointer[1] * scale,
+                f64::from(self.pointer.width),
+                f64::from(self.pointer.height),
+            ],
+            [0.0, 0.0, f64::from(base.width), f64::from(base.height)],
+        );
         let out = Raster { rgba: Arc::new(rgba), width: base.width, height: base.height, layout_ms: base.layout_ms };
         self.composite_key = Some(key);
         self.composite_cache = Some(out.clone());

@@ -78,8 +78,13 @@ fn hover_press_and_pointer_reach_the_button() {
     let button = player.anchors().boxes["button"];
     let px = ((button[0] + button[2]) / 2.0).round() as u32;
     let py = ((button[1] + button[3]) / 2.0).round() as u32;
-    let tip = count(&hover, px - 2, py - 2, px + 3, py + 3, dark);
-    assert!(tip > 0, "arrow tip around the pointer position ({px},{py})");
+    let tip_x = px + 4;
+    let tip_y = py + 1;
+    let tip = count(&hover, tip_x - 2, tip_y - 2, tip_x + 3, tip_y + 3, dark);
+    assert!(
+        tip > 0,
+        "arrow tip at the hotspot offset from the pointer position ({tip_x},{tip_y})"
+    );
 
     let press = frame_at(&mut player, &film, &params, 0.85);
     assert!(
@@ -92,6 +97,27 @@ fn hover_press_and_pointer_reach_the_button() {
         near(after.pixel(30, 45), [240, 130, 20]),
         "press window ends: {:?}",
         after.pixel(30, 45)
+    );
+}
+
+#[test]
+fn unscripted_pointer_rests_at_the_viewport_centre() {
+    let src = std::fs::read_to_string(fixture_root().join("fixtures/film/copy-play.film.json"))
+        .unwrap()
+        .replace("    \"pointer\": [10, 10],\n", "");
+    assert!(!src.contains("\"pointer\": [10, 10]"));
+    let film = film::Film::from_json(&src).unwrap();
+    let params = film.resolve_params(&BTreeMap::new()).unwrap();
+    let mut player = CopyPlayer::load(
+        &fixture_root().join("fixtures/copies/play.html"),
+        300,
+        240,
+        1.0,
+    );
+    let frame = frame_at(&mut player, &film, &params, 0.0);
+    assert!(
+        count(&frame, 151, 118, 159, 126, dark) > 0,
+        "arrow tip near the centred arrow's hotspot"
     );
 }
 
