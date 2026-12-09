@@ -60,7 +60,7 @@ fn a_job_answers_at_once_reports_progress_and_ends_once() {
     let b = Client::new(&s);
     let started = a.ok("test.count", json!({"n": 5}));
     let id = started["job"].as_u64().unwrap();
-    assert_eq!(started["text"], format!("job {id} started: test.count"));
+    assert_eq!(started["text"], format!("job {id} started: test.count\n"));
     let events = a.events_until("job.done");
     let progress: Vec<_> = events
         .iter()

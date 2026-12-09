@@ -205,3 +205,16 @@ fn a_missing_film_fails_with_the_cli_message() {
     assert_eq!(e.code, 1);
     assert!(e.message.starts_with("films/none.json: "), "{e:?}");
 }
+
+#[test]
+fn a_bad_time_says_what_a_time_is() {
+    let root = temp_root("bad-time");
+    let s = session(&root, api::standard());
+    let c = Client::new(&s);
+    let e = c.err("film.look", json!({"film": "films/none.json", "t": "soon"}));
+    assert_eq!(e.code, -32602);
+    assert!(
+        e.message.contains("a time in seconds, or a list of them"),
+        "{e:?}"
+    );
+}

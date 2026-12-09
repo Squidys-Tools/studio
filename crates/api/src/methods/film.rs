@@ -104,7 +104,7 @@ pub struct TimelineResult {
 
 /// One time in seconds, or several.
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, expecting = "a time in seconds, or a list of them")]
 pub enum Times {
     One(f64),
     Many(Vec<f64>),

@@ -172,7 +172,7 @@ impl Registry {
                     f(job, p).and_then(|r| result_of(r).map_err(|e| Failure::new(e.message)))
                 });
             result_of(JobStarted {
-                text: format!("job {id} started: {name}"),
+                text: format!("job {id} started: {name}\n"),
                 job: id,
             })
         });
