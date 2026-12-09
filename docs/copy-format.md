@@ -40,6 +40,33 @@ The color-type PNGs are the renderer's premultiplied RGBA bytes. In particular, 
 
 `studio copy <in.html> <out-dir> <width> <height> <scale> --film <film.json> --at <t>` writes the same outputs with the film script applied at that time. The film's anchors come from the copy itself, so `@name` in the film and the rendered `boxes.json` agree.
 
+### Frame sequences
+
+`studio copy <in.html> <out-dir> <width> <height> <scale> --film <film.json> --frames <n> --fps <fps> [--crop x,y,w,h] [--unique]` plays the film on the copy and writes frame *i* (at *i*/fps s) as `NNNNN.png`, the composited color frame with sprites and pointer. It prints one JSON line of stats: `frames`, `totalMs`, `paints` (rasterized repaints), `reused` (repaints whose recorded paint matched the last one, so its raster was reused), `unique`, the output size `outWidth`×`outHeight` in device px, and per-phase wall times (`playMs`, `pixelsMs`, and `encodeMs`/`writeMs` summed over the encoder threads).
+
+Frames with the same pixels are encoded once. Every frame still gets its own `NNNNN.png`: a repeat is a hard link to the first file with those pixels (a copy where the file system has no hard links), so a repeat costs no encode and no data written. Treat the files as read-only, since editing one edits every frame linked to it. A rerun into the same directory deletes each file before writing it, so it never writes through an old link. With `--unique`, only the first frame of each distinct raster is written and repeats get no file; `manifest.json` names the file to read.
+
+`manifest.json` is deleted when a run starts and written last, once every file exists, so a run that fails leaves no manifest:
+
+```json
+{
+  "count": 617,
+  "unique": 375,
+  "fps": 24,
+  "width": 2880,
+  "height": 1800,
+  "crop": null,
+  "links": true,
+  "frames": ["00000.png", "00001.png", "00001.png", ...]
+}
+```
+
+`frames[i]` is the file of the first frame with frame *i*'s pixels. Frames that name the same file are identical, so a scorer can score each distinct file once. `width` and `height` are the output files' size in device px. `links` is false under `--unique`.
+
+`--crop x,y,w,h` writes only that region, given in CSS px like `width` and `height`. It is scaled to device px, rounded outward to whole pixels and clamped to the frame; `crop` in the manifest records the result as device px `[x, y, width, height]`. Dedupe compares the cropped pixels, so frames that differ only outside the region share a file. For example, `--crop 8,10,40,40` is the inkling copy's `ink-blot` mascot box, 80×80 device px at scale 2. A crop still plays and paints the whole copy; it saves encoding, disk and scoring.
+
+Sequence PNGs use the `png` crate's `Fast` compression (fdeflate with adaptive filtering). It encodes about 18 times faster than the default zlib level 6, for files about 6% larger. The pixels are the same. Encoding runs on up to four worker threads while the next frame plays, with at most two queued frames per worker.
+
 ## What a film sets
 
 Copies have no scripts. `CopyPlayer` (in `crates/studio/src/play.rs`) keeps one parsed copy, declares the film state in its DOM, resolves style and layout incrementally, and repaints it. It caches by the copy state actually applied: camera-only film motion and pointer motion inside the same hit chain reuse the previous paint, while copy time, fired-action, typing, scroll, route and hover/press-chain changes do not.

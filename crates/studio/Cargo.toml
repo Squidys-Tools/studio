@@ -14,6 +14,7 @@ blitz-net = { path = "../../vendor/blitz/packages/blitz-net" }
 blitz-paint = { path = "../../vendor/blitz/packages/blitz-paint" }
 blitz-traits = { path = "../../vendor/blitz/packages/blitz-traits" }
 film = { path = "../film" }
+foldhash = "0.2"
 sound = { path = "../sound" }
 stage = { path = "../stage" }
 image = { version = "0.25", default-features = false, features = ["png"] }

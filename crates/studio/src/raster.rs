@@ -122,6 +122,21 @@ pub fn write_png(raster: &Raster, out: &Path) {
     writer.finish().expect("png finish");
 }
 
+/// PNG bytes for a raster at the given compression effort. Pixels are the same at every level.
+pub fn encode_png(raster: &Raster, compression: png::Compression) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, raster.width, raster.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(compression);
+    let mut writer = encoder.write_header().expect("png header");
+    writer
+        .write_image_data(raster.rgba.as_slice())
+        .expect("png data");
+    writer.finish().expect("png finish");
+    bytes
+}
+
 pub fn run(args: &[String]) {
     if args.len() != 5 {
         eprintln!("usage: studio raster <in.html> <out.png> <width> <height> <scale>");

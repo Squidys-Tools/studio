@@ -2769,6 +2769,7 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "film",
+ "foldhash",
  "image",
  "peniko",
  "png",
