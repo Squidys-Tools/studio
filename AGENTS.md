@@ -1,6 +1,6 @@
 # studio
 
-A standalone, agent-first film studio. A Rust core behind a command API renders HTML/CSS **copies** of app UI with Blitz, films them through a D3D11 renderer, and is driven by an Odin UI. Plans live in `docs/`: `port-plan.md` (what moves where from inkling's `tools/studio`), `copy-format.md` (copies and layers), `renderer.md` (the Blitz forks and their gaps), `film.md` (the film core and its format), `stage.md` (the D3D11 film renderer), `film-cli.md` (the `film` command: reading, checking and editing films as JSON ops), and `sound.md` (the deterministic sound core and `studio sound`).
+A standalone, agent-first film studio. A Rust core behind a command API renders HTML/CSS **copies** of app UI with Blitz, films them through a D3D11 renderer, and is driven by an Odin UI. Plans live in `docs/`: `port-plan.md` (what moves where from inkling's `tools/studio`), `copy-format.md` (copies and layers), `renderer.md` (the Blitz forks and their gaps), `film.md` (the film core and its format), `stage.md` (the D3D11 film renderer), `film-cli.md` (the `film` command: reading, checking and editing films as JSON ops), `sound.md` (the deterministic sound core and `studio sound`), and `api.md` (the command API the UI and agents share: `studio serve`, `studio call`).
 
 ## Rules
 
