@@ -70,9 +70,37 @@ function installHoverEmulation(doc) {
   doc.head.append(style);
 }
 
-function createPointer(win) {
+// The macOS arrow inkling's twin draws (tools/studio/src/twin/pointer.ts there): black fill,
+// white edge, hotspot at the tip. Full-page references show it; sprite recording must not.
+const ARROW = "M4.5 1.5 L4.5 27.5 L10 22.5 L13.8 31 L17.3 29.2 L13.5 21 L21 20.5 Z";
+
+function createArrow(doc) {
+  const ns = "http://www.w3.org/2000/svg";
+  const overlay = doc.createElementNS(ns, "svg");
+  overlay.setAttribute("width", "22");
+  overlay.setAttribute("height", "32");
+  overlay.setAttribute("viewBox", "0 0 22 32");
+  overlay.setAttribute("style", "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;will-change:transform");
+  const arrow = doc.createElementNS(ns, "path");
+  arrow.setAttribute("d", ARROW);
+  arrow.setAttribute("fill", "black");
+  arrow.setAttribute("stroke", "white");
+  arrow.setAttribute("stroke-width", "2");
+  arrow.setAttribute("stroke-linejoin", "round");
+  arrow.setAttribute("paint-order", "stroke");
+  overlay.append(arrow);
+  doc.body.append(overlay);
+  return overlay;
+}
+
+function createPointer(win, { arrow = false } = {}) {
   const doc = win.document;
   const position = { x: win.innerWidth / 2, y: win.innerHeight / 2 };
+  const overlay = arrow ? createArrow(doc) : null;
+  const place = () => {
+    if (overlay) overlay.style.transform = `translate(${position.x}px, ${position.y}px)`;
+  };
+  place();
   let chain = [];
   const chainOf = (el) => {
     const out = [];
@@ -96,6 +124,7 @@ function createPointer(win) {
   function moveTo(x, y) {
     position.x = x;
     position.y = y;
+    place();
     installHoverEmulation(doc);
     const top = doc.elementFromPoint(x, y);
     const next = chainOf(top);
@@ -342,7 +371,7 @@ function installMotionPage(win, job) {
       await Promise.race([img.decode().catch(() => {}), clock.real.delay(Math.max(0, deadline - clock.real.now()))]);
     }
     installHoverEmulation(win.document);
-    pointer = createPointer(win);
+    pointer = createPointer(win, { arrow: job.mode === "full-page" });
     director = createDirector(win, job.actions, job.targets || {}, pointer);
   })();
 

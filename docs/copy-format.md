@@ -128,6 +128,24 @@ For another app, write a config module like `tools/reference/inkling.motion.cjs`
 
 The copy element must already exist with that anchor; the recorder only patches its attributes.
 
+### Full-page reference capture
+
+The same recorder can film the whole page instead of sprite regions, for a lossless reference sequence:
+
+```sh
+bun tools/reference/record-motion.ts --mode full-page --config tools/reference/inkling.motion.cjs \
+  --film fixtures/film/inkling.film.json --app <inkling>/dist/web \
+  --out <scratch>/ref-2x --electron <inkling>/node_modules/electron/dist/electron.exe --frames 617
+```
+
+The clock, boot and warm-up, director, viewport and scale come from the same config as sprite recording. It writes `NNNNN.png` at `viewport × scale` device px, frame *n* at *n*/fps, plus `manifest.json` with the source, dimensions, scale, fps, frame count, per-frame times, each frame's RGBA SHA-256, and the recorder commit. Full-page frames also draw the pointer arrow inkling's twin draws (a 22×32 macOS arrow with its tip 4.5, 1.5 px into the box), since the capture shows no system cursor; sprite recording leaves it out. Because the output is a ground-truth capture, write it outside the repository and do not commit it.
+
+### Sequence scores
+
+`studio twin score <reference-dir> <copy-frames-dir> [--crop name=x,y,w,h ...] [--scale n]` compares two PNG frame sequences as mean absolute RGB error in 0–255 units. It scores the whole frame and each crop: the mean over aligned frames, the worst frame, the number of frames over 10, the five worst frames, and the best timing offset in -3..+3. Offset +1 means reference frame *i* is compared with candidate frame *i+1*. Stdout is one JSON object; stderr is the short human summary.
+
+Crop values are CSS px at scale 1 as `x,y,width,height` and are multiplied by the reference scale. `--scale` overrides the scale; otherwise the scorer reads `scale` from the reference directory's `manifest.json`, defaulting to 1. The built-in crops are `blot` at x 8, y 10, width 40, height 40 (the box ending at 48,50) and `eyes` at x 504, y 24, width 24, height 24 (the box ending at 528,48). Additional `--crop` values add to those, or replace one with the same name.
+
 ### Native CSS animation
 
 Blitz carries Stylo's animation engine, and `document.resolve(t)` takes an animation clock, so copies could in principle play their own `@keyframes` and transitions. Studio does not, for these reasons:

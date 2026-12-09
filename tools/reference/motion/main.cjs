@@ -59,12 +59,14 @@ function serve(root) {
     res.setHeader("content-type", MIME[path.extname(file).toLowerCase()] ?? "application/octet-stream");
     res.end(fs.readFileSync(file));
   });
-  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}/`)));
+  return new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve({ server, origin: `http://127.0.0.1:${server.address().port}/` })),
+  );
 }
 
 async function record() {
-  const origin = job.serve ? await serve(job.serve) : null;
-  const url = new URL(job.url ?? "index.html", origin ?? undefined);
+  const serving = job.serve ? await serve(job.serve) : null;
+  const url = new URL(job.url ?? "index.html", serving?.origin ?? undefined);
   url.hash = job.start ?? "";
   const scale = job.scale;
   const win = new BrowserWindow({
@@ -100,40 +102,72 @@ async function record() {
     throw new Error(`page geometry ${JSON.stringify(geometry)}, want ${job.width}x${job.height}@${scale}`);
   log(`ready ${JSON.stringify(geometry)}`);
 
-  const tracks = job.elements.map((spec) => ({ spec, frames: [], raws: [], rawIndex: new Map() }));
+  const fullPage = job.mode === "full-page";
+  const tracks = fullPage ? [] : job.elements.map((spec) => ({ spec, frames: [], raws: [], rawIndex: new Map() }));
+  const deviceWidth = job.width * scale;
+  const deviceHeight = job.height * scale;
   const t0 = Date.now();
   for (let i = 0; i < job.frames; i++) {
     const samples = await win.webContents.executeJavaScript(`window.__motion.seek(${i / job.fps})`, true);
     if (i === 0) await win.webContents.capturePage(); // the first offscreen capture can miss raster tiles
-    for (const [k, track] of tracks.entries()) {
-      const s = samples[k];
-      const frame = { visible: s.visible };
-      if (s.visible) {
-        let image = s.image;
-        if (track.spec.mode === "region") {
-          const pad = track.spec.pad ?? 0;
-          const rect = { x: s.rest.x - pad, y: s.rest.y - pad, width: s.rest.w + 2 * pad, height: s.rest.h + 2 * pad };
-          const shot = await win.webContents.capturePage({
-            x: Math.floor(rect.x),
-            y: Math.floor(rect.y),
-            width: Math.ceil(rect.x + rect.width) - Math.floor(rect.x),
-            height: Math.ceil(rect.y + rect.height) - Math.floor(rect.y),
-          });
-          image = shot.toDataURL();
+    if (fullPage) {
+      const image = await win.webContents.capturePage();
+      const size = image.getSize();
+      if (size.width !== deviceWidth || size.height !== deviceHeight)
+        throw new Error(`frame ${i} is ${size.width}x${size.height}, want ${deviceWidth}x${deviceHeight}`);
+      fs.writeFileSync(path.join(job.out, `${String(i).padStart(5, "0")}.png`), image.toPNG());
+    } else {
+      for (const [k, track] of tracks.entries()) {
+        const s = samples[k];
+        const frame = { visible: s.visible };
+        if (s.visible) {
+          let image = s.image;
+          if (track.spec.mode === "region") {
+            const pad = track.spec.pad ?? 0;
+            const rect = { x: s.rest.x - pad, y: s.rest.y - pad, width: s.rest.w + 2 * pad, height: s.rest.h + 2 * pad };
+            const shot = await win.webContents.capturePage({
+              x: Math.floor(rect.x),
+              y: Math.floor(rect.y),
+              width: Math.ceil(rect.x + rect.width) - Math.floor(rect.x),
+              height: Math.ceil(rect.y + rect.height) - Math.floor(rect.y),
+            });
+            image = shot.toDataURL();
+          }
+          let raw = track.rawIndex.get(image);
+          if (raw === undefined) {
+            raw = track.raws.length;
+            track.raws.push(image);
+            track.rawIndex.set(image, raw);
+          }
+          Object.assign(frame, { rect: s.rect, rest: s.rest, opacity: s.opacity, raw });
         }
-        let raw = track.rawIndex.get(image);
-        if (raw === undefined) {
-          raw = track.raws.length;
-          track.raws.push(image);
-          track.rawIndex.set(image, raw);
-        }
-        Object.assign(frame, { rect: s.rect, rest: s.rest, opacity: s.opacity, raw });
+        track.frames.push(frame);
       }
-      track.frames.push(frame);
     }
     if (i % 48 === 0) log(`frame ${i}/${job.frames} ${Date.now() - t0}ms`);
   }
   win.destroy();
+  if (serving) {
+    serving.server.closeAllConnections?.();
+    serving.server.close();
+  }
+
+  if (fullPage) {
+    const report = {
+      frames: job.frames,
+      fps: job.fps,
+      scale,
+      width: deviceWidth,
+      height: deviceHeight,
+      electron: process.versions.electron,
+      chromium: process.versions.chrome,
+      recordMs: Date.now() - t0,
+    };
+    fs.writeFileSync(path.join(job.out, "capture.json"), JSON.stringify(report, null, 1));
+    log("done full-page capture");
+    app.exit(0);
+    return;
+  }
 
   const composer = new BrowserWindow({ show: false, webPreferences: { partition: `motion-compose-${process.pid}` } });
   await composer.loadURL("about:blank");
