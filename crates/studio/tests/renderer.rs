@@ -112,6 +112,20 @@ fn svg_paint_comes_from_css() {
 }
 
 #[test]
+fn buttons_use_border_box_sizing() {
+    let r = fixture("button-box-sizing.html", 60, 50);
+    let blue = [0x30, 0x30, 0xe0];
+    // Chromium's UA stylesheet makes buttons border-box, so the 36px height includes
+    // the UA padding and the following block starts at y=36.
+    assert!(near(r.pixel(20, 36), blue), "at y=36: {:?}", r.pixel(20, 36));
+    assert!(
+        near(r.pixel(20, 35), [0xe0, 0x30, 0x30]),
+        "button ends at y=36: {:?}",
+        r.pixel(20, 35)
+    );
+}
+
+#[test]
 fn text_overflow_ellipsis() {
     let r = fixture("text-overflow.html", 120, 110);
     // A clipped W fills the top of the line at the clip edge; an ellipsis sits on the baseline.

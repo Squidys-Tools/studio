@@ -96,6 +96,18 @@ button {
     font-family: system-ui, sans-serif;
 }
 
+input[type="radio" i],
+input[type="checkbox" i],
+input[type="reset" i],
+input[type="button" i],
+input[type="submit" i],
+input[type="color" i],
+input[type="search" i],
+select,
+button {
+    box-sizing: border-box;
+}
+
 textarea {
     font-family: monospace;
 }
