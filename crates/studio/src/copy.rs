@@ -1039,6 +1039,44 @@ pub(crate) fn render_document_color(
     (raster, boxes)
 }
 
+/// Record the commands `render_document_color` would rasterize, measuring anchors with
+/// the same walk. Equal recordings of one document rasterize to the same pixels, so a
+/// player can skip a repaint whose recording matches the one it last rasterized.
+pub(crate) fn record_document_color(
+    document: &mut blitz_html::HtmlDocument,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> (anyrender::Scene, BTreeMap<String, ([f64; 4], [f64; 4])>) {
+    let pw = (width as f32 * scale) as u32;
+    let ph = (height as f32 * scale) as u32;
+    let discovered = discover_anchors(document);
+    let probe_nodes: Vec<NodeId> = discovered.iter().map(|(id, _)| *id).collect();
+    let mut scene = anyrender::Scene::new();
+    // The same white ground `paint_layer` lays under a full-color frame.
+    scene.fill(
+        Fill::NonZero,
+        Default::default(),
+        blitz_dom::util::Color::WHITE,
+        Default::default(),
+        &Rect::new(0.0, 0.0, pw as f64, ph as f64),
+        AntiAliasing::Enabled,
+    );
+    let painted = paint_scene_filtered(
+        &mut scene,
+        document.as_mut(),
+        scale as f64,
+        pw,
+        ph,
+        0,
+        0,
+        PaintFilter::All,
+        &probe_nodes,
+    );
+    let boxes = anchor_boxes_from_painted(document, discovered, &painted, scale, pw, ph);
+    (scene, boxes)
+}
+
 /// Measure each anchor with the same transformed paint geometry `boxes.json` uses.
 /// The document must already be resolved. Boxes are device px.
 pub(crate) fn measure_anchor_boxes(
@@ -1726,43 +1764,14 @@ pub fn run(args: &[String]) {
         run_check(&args[1..]);
         return;
     }
-    if args.len() == 11 && args[5] == "--film" && args[7] == "--frames" && args[9] == "--fps" {
-        let start = Instant::now();
-        let input = Path::new(&args[0]);
-        let width = args[2].parse().expect("width");
-        let height = args[3].parse().expect("height");
-        let scale = args[4].parse().expect("scale");
-        let count: u32 = args[8].parse().expect("frame count");
-        let fps: f64 = args[10].parse().expect("frames per second");
-        let film_text = std::fs::read_to_string(&args[6]).expect("read film");
-        let film = film::Film::from_json(&film_text).expect("load film");
-        let mut player = crate::play::CopyPlayer::load(input, width, height, scale);
-        let anchors = player.anchors();
-        let params = film
-            .resolve_params(&std::collections::BTreeMap::new())
-            .expect("film params");
-        let out = Path::new(&args[1]);
-        create_dir_all(out).expect("create frame output directory");
-        for index in 0..count {
-            let at = f64::from(index) / fps;
-            let frame = film::state_at(&film, at, &params, &anchors).expect("film frame");
-            let script = film::script_at(&film, at, &params, &anchors).expect("film script");
-            let raster = player.frame(&frame, &script);
-            write_png(&raster, &out.join(format!("{index:05}.png")));
-        }
-        println!(
-            "{{\"frames\":{},\"totalMs\":{},\"paints\":{},\"width\":{},\"height\":{}}}",
-            count,
-            start.elapsed().as_millis(),
-            player.profile.paints,
-            width,
-            height
-        );
+    if args.iter().any(|arg| arg == "--frames") {
+        crate::sequence::run(args);
         return;
     }
     if args.len() != 5 && args.len() != 9 {
         eprintln!(
-            "usage: studio copy <in.html> <out-dir> <width> <height> <scale> [--film <film.json> --at <t>]"
+            "usage: studio copy <in.html> <out-dir> <width> <height> <scale> [--film <film.json> --at <t>]\n       {}",
+            crate::sequence::USAGE
         );
         std::process::exit(2);
     }

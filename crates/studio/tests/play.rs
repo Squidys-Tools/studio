@@ -209,6 +209,35 @@ fn time_alone_repaints_only_a_copy_that_reads_it() {
 }
 
 #[test]
+fn time_that_no_longer_changes_the_paint_reuses_the_last_raster() {
+    let html = std::fs::read_to_string(fixture_root().join("fixtures/copies/play.html")).unwrap();
+    // The mover slides for one second of twin time, then rests while `--t` keeps changing.
+    let settles = html.replace("translateX(calc(var(--t) * 18px))", "translateX(calc(min(var(--t), 1) * 18px))");
+    assert_ne!(html, settles);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("play-settles.html");
+    std::fs::write(&path, settles).unwrap();
+    let (_, film, params) = player();
+    let mut player = CopyPlayer::load(&path, 300, 240, 1.0);
+    let (mut frame, script) = eval(&player, &film, &params, 0.6);
+    let mut at = |player: &mut CopyPlayer, twin: f64| {
+        *frame.values.get_mut("twinTime").unwrap() = twin;
+        player.frame(&frame, &script)
+    };
+    let moving = at(&mut player, 0.5);
+    let rested = at(&mut player, 2.0);
+    assert_eq!(player.profile.paints, 2, "motion rasterizes");
+    assert!(moving.rgba != rested.rgba);
+    let later = at(&mut player, 3.0);
+    assert_eq!((player.profile.paints, player.profile.reused), (2, 1), "a settled paint is recorded, not rasterized");
+    assert!(Arc::ptr_eq(&rested.rgba, &later.rgba), "the reused raster is the same upload");
+
+    // The reused raster is exactly what a fresh rasterization gives.
+    let mut fresh = CopyPlayer::load(&path, 300, 240, 1.0);
+    assert!(at(&mut fresh, 3.0).rgba == later.rgba);
+    assert_eq!(fresh.profile.reused, 0);
+}
+
+#[test]
 #[ignore = "timing measurement, not a correctness test"]
 fn measure_frame_cache_cost_at_1440x900_scale2() {
     let film = film();

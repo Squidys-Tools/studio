@@ -11,7 +11,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::copy::{measure_anchor_boxes, render_document_color, render_document_copy, CopyRender};
+use crate::copy::{
+    measure_anchor_boxes, record_document_color, render_document_color, render_document_copy, CopyRender,
+};
 use crate::raster::{load_document, Raster};
 
 /// Length of the visual press after a click fires: a visible pressed beat, not a
@@ -24,6 +26,9 @@ pub struct CopyProfile {
     pub frames: u64,
     pub applies: u64,
     pub paints: u64,
+    /// Repaints whose recorded commands matched the last rasterized paint, so they reused
+    /// its raster instead of rasterizing.
+    pub reused: u64,
     pub apply: Duration,
     pub layout: Duration,
     pub paint: Duration,
@@ -406,6 +411,8 @@ pub struct CopyPlayer {
     last_pointer: Option<[f64; 2]>,
     applied_key: Option<u64>,
     color_cache: Option<Raster>,
+    /// The recorded commands of the last rasterized color paint and its raster.
+    painted: Option<(anyrender::Scene, Raster)>,
     layers_cache: Option<CopyRender>,
     pub color_renders: usize,
     pub layer_renders: usize,
@@ -466,6 +473,7 @@ impl CopyPlayer {
             anchors,
             applied_key: None,
             color_cache: None,
+            painted: None,
             layers_cache: None,
             color_renders: 0,
             layer_renders: 0,
@@ -495,18 +503,31 @@ impl CopyPlayer {
         self.ensure_applied(key, frame, script);
         if self.color_cache.is_none() {
             let paint_start = Instant::now();
-            let (raster, boxes) = render_document_color(
-                &mut self.document,
-                self.width,
-                self.height,
-                self.scale,
-                self.layout_ms,
-            );
+            // Film-time vars keep changing after the CSS they drive has settled. Recording
+            // is cheap next to rasterizing, and equal commands give equal pixels.
+            let (scene, boxes) = record_document_color(&mut self.document, self.width, self.height, self.scale);
+            let raster = match &self.painted {
+                Some((last, raster)) if *last == scene => {
+                    self.profile.reused += 1;
+                    raster.clone()
+                }
+                _ => {
+                    let (raster, _) = render_document_color(
+                        &mut self.document,
+                        self.width,
+                        self.height,
+                        self.scale,
+                        self.layout_ms,
+                    );
+                    self.profile.paints += 1;
+                    self.color_renders += 1;
+                    self.painted = Some((scene, raster.clone()));
+                    raster
+                }
+            };
             self.profile.paint += paint_start.elapsed();
-            self.profile.paints += 1;
             self.update_anchor_boxes(boxes);
             self.color_cache = Some(raster);
-            self.color_renders += 1;
         }
         let base = self.color_cache.as_ref().unwrap().clone();
         self.compose_overlays(frame, script, base)
