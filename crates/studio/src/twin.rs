@@ -381,7 +381,7 @@ pub fn parse_crop(text: &str) -> Result<CropSpec, String> {
     })
 }
 
-fn builtin_crops() -> Vec<CropSpec> {
+pub fn builtin_crops() -> Vec<CropSpec> {
     vec![
         CropSpec { name: "blot".into(), x: 8.0, y: 10.0, width: 40.0, height: 40.0 },
         CropSpec { name: "eyes".into(), x: 504.0, y: 24.0, width: 24.0, height: 24.0 },
@@ -561,6 +561,18 @@ pub fn score_sequences(
     crops: &[CropSpec],
     scale: Option<f64>,
 ) -> Result<ScoreReport, String> {
+    score_sequences_with(reference_dir, candidate_dir, crops, scale, &|_, _| true)
+}
+
+/// `score_sequences`, calling `progress(done, of)` as frame pairs are scored, from any
+/// thread. It stops with an error when `progress` returns false.
+pub fn score_sequences_with(
+    reference_dir: &str,
+    candidate_dir: &str,
+    crops: &[CropSpec],
+    scale: Option<f64>,
+    progress: &(dyn Fn(usize, usize) -> bool + Sync),
+) -> Result<ScoreReport, String> {
     let reference = frame_files(reference_dir)?;
     let candidate = frame_files(candidate_dir)?;
     let scale = scale.or_else(|| manifest_scale(reference_dir)).unwrap_or(1.0);
@@ -584,6 +596,13 @@ pub fn score_sequences(
     }
 
     let mut by_offset: BTreeMap<i32, Vec<(usize, Vec<f64>)>> = BTreeMap::new();
+    let overlap = |offset: i32| {
+        (0..reference.len())
+            .filter(|ri| (0..candidate.len() as i64).contains(&(*ri as i64 + i64::from(offset))))
+            .count()
+    };
+    let total: usize = (-3..=3).map(overlap).sum();
+    let done = std::sync::atomic::AtomicUsize::new(0);
     for offset in -3..=3 {
         let mut pairs = Vec::new();
         for (ri, reference_path) in reference.iter().enumerate() {
@@ -595,8 +614,14 @@ pub fn score_sequences(
         let scored: Vec<Result<(usize, Vec<f64>), String>> = pairs
             .par_iter()
             .map(|(ordinal, _, reference_path, candidate_path)| {
-                pair_scores(reference_path, candidate_path, crops, scale)
-                    .map(|scores| (frame_number(reference_path, *ordinal), scores))
+                let scores = pair_scores(reference_path, candidate_path, crops, scale)
+                    .map(|scores| (frame_number(reference_path, *ordinal), scores))?;
+                let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if progress(n, total) {
+                    Ok(scores)
+                } else {
+                    Err("cancelled".to_string())
+                }
             })
             .collect();
         let mut rows = Vec::with_capacity(scored.len());
@@ -691,7 +716,8 @@ fn metric_json(metric: &MetricSummary) -> String {
     )
 }
 
-fn score_json(report: &ScoreReport) -> String {
+/// The `studio twin score` JSON line.
+pub fn score_json(report: &ScoreReport) -> String {
     let crops = report
         .crops
         .values()
@@ -720,8 +746,13 @@ fn score_json(report: &ScoreReport) -> String {
 
 fn print_score(report: &ScoreReport) {
     println!("{}", score_json(report));
-    eprintln!(
-        "twin score: whole mean {:.3}, worst {:.3} at frame {}, {}/{} frames over 10, best offset {:+}",
+    eprint!("{}", score_summary(report));
+}
+
+/// The summary lines `studio twin score` prints to stderr.
+pub fn score_summary(report: &ScoreReport) -> String {
+    let mut out = format!(
+        "twin score: whole mean {:.3}, worst {:.3} at frame {}, {}/{} frames over 10, best offset {:+}\n",
         report.whole.mean,
         report.whole.worst.error,
         report.whole.worst.frame,
@@ -730,11 +761,12 @@ fn print_score(report: &ScoreReport) {
         report.whole.best_offset
     );
     for (name, (_, metric)) in &report.crops {
-        eprintln!(
-            "  {name}: mean {:.3}, worst {:.3} at frame {}, {} over 10, best offset {:+}",
+        out.push_str(&format!(
+            "  {name}: mean {:.3}, worst {:.3} at frame {}, {} over 10, best offset {:+}\n",
             metric.mean, metric.worst.error, metric.worst.frame, metric.frames_over_10, metric.best_offset
-        );
+        ));
     }
+    out
 }
 
 fn parse_score_args(args: &[String]) -> Result<(Vec<CropSpec>, Option<f64>), String> {

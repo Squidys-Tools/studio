@@ -7,8 +7,13 @@ fn main() {
         Some("film") => std::process::exit(film::cli::run(&args[1..])),
         Some("render") => studio::render::run(&args[1..]),
         Some("sound") => std::process::exit(sound::cli::run(&args[1..])),
+        Some(cmd @ ("serve" | "call" | "api")) => std::process::exit(api::run(
+            cmd,
+            &args[1..],
+            studio::methods::registry(),
+        )),
         _ => {
-            eprintln!("usage: studio <raster|copy|twin|film|render|sound> ...");
+            eprintln!("usage: studio <raster|copy|twin|film|render|sound|serve|call|api> ...");
             std::process::exit(2);
         }
     }
