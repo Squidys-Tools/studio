@@ -22,7 +22,7 @@ The renderer has no copy rules beyond these. CSS it gets wrong is fixed in our B
 | `anchor/<name>` | Only that anchor's subtree, as premultiplied RGBA, transparent elsewhere. Its ancestors' transforms, clips and opacity still apply. |
 | `id` | A u16 per pixel: the topmost anchor painted there, with 0 meaning base. |
 | `text` | An 8-bit coverage mask of glyphs only, for the lens and grade passes. |
-| `boxes.json` | Each anchor's border box and the clip its ancestors apply to it, in device px, plus the image and text regions used by `twin diff`. |
+| `boxes.json` | Each anchor's border box (from its sub-pixel layout, as the app's `getBoundingClientRect` has it, not layout rounded to whole CSS px) and the clip its ancestors apply to it, in device px, plus the image and text regions used by `twin diff`. |
 
 Compositing `base`, then every `anchor/*` in paint order, gives back `color`. The exception is an anchor that a later non-anchored sibling paints over; `studio copy check` warns about that case.
 
@@ -96,6 +96,7 @@ Playback rules:
 - **Timeline.** The cell is `map[floor(twinTime × fps)]` on the film's twin clock from 0, not from when the element appears. Past the end of the map the last cell holds, so a finished animation comes to rest. A sheet that must keep moving has to cover the film's whole twin timeline; for the inkling copy, `inkling_sprite_sheets_cover_the_whole_trailer` in `crates/studio/tests/play.rs` guards this.
 - **Visibility.** The sheet plays only while the copy shows the anchor: neither it nor an ancestor is `display: none` or `opacity: 0`, and its parent is `visibility: visible`. A shown sheet is not faded by copy-side opacity. Fades, offsets and transforms of the element and its ancestors in the real app are recorded into the cells, relative to the element's resting box.
 - **Anchor.** Playback sets `visibility: hidden` on the anchor, so it keeps its layout and its box (ancestor transforms included) but paints nothing of its own. Children that set `visibility: visible` still paint. Do not animate the anchor or its ancestors in copy CSS for motion the sheet already records, or it moves twice.
+- **Placement.** The anchor's border box keeps its sub-pixel layout. Blitz paints from layout rounded to whole CSS px, but the recorder measured the element in the app at its fractional position; against the rounded box, inkling's search eyes (laid out at y 24.72) drew every frame 0.28 CSS px low.
 - **Compositing.** The cell is composited over the cached copy raster, the same way as the pointer, inside the clip the anchor's ancestors apply (not the anchor's own overflow clip, so an image's sheet may leave its box). A sheet never dirties the DOM paint. Frames whose cells and visibility do not change return the same raster, so the stage uploads nothing new. A new cell costs one composite, not a layout or paint.
 
 `animated_elements_play_their_map_only_while_shown` in `crates/studio/tests/play.rs` covers these rules on `fixtures/copies/animated.html` and `fixtures/film/animated.film.json`.

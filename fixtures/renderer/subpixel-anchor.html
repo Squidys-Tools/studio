@@ -1,0 +1,12 @@
+<!doctype html>
+<!-- An anchor's box is its sub-pixel layout, as getBoundingClientRect has it in the app, not
+     layout rounded to whole CSS px: 22.5625px tall at y 24.71875, under a translated parent.
+     inkling's search eyes sit exactly so; on the rounded box their frames drew 0.28px low. -->
+<style>
+  body { margin: 0; background: #fff; }
+  .bar { height: 24.71875px; }
+  .moved { transform: translateX(100px); }
+  .eyes { width: 22px; height: 22.5625px; background: #000; }
+</style>
+<div class="bar"></div>
+<div class="moved"><div class="eyes" data-anchor="eyes"></div></div>

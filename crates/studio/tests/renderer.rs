@@ -988,3 +988,11 @@ fn visibility_hidden_paints_visible_descendants_and_keeps_geometry() {
     // The anchor's box is where the element is laid out on screen, transform included.
     assert_eq!(anchor(&copy, "sprite").border_box, [120.0, 20.0, 208.0, 88.0]);
 }
+
+#[test]
+fn anchor_boxes_keep_sub_pixel_layout() {
+    // Device px at scale 2: CSS (100, 24.71875) 22 x 22.5625, the parent's translate included.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/renderer/subpixel-anchor.html");
+    let copy = studio::copy::render(&path, 200, 80, 2.0);
+    assert_eq!(anchor(&copy, "eyes").border_box, [200.0, 49.4375, 244.0, 94.5625]);
+}
