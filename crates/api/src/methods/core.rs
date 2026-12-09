@@ -86,7 +86,7 @@ pub fn add(r: &mut Registry) {
         "api.version",
         "the API version and the commit studio was built from",
         |_: &Ctx, _: NoParams| {
-            let commit = env!("STUDIO_COMMIT").to_string();
+            let commit = crate::COMMIT.to_string();
             Ok::<_, Failure>(Version {
                 text: format!("studio api {} ({commit})\n", crate::VERSION),
                 version: crate::VERSION,

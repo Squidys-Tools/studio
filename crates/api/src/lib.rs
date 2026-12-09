@@ -21,6 +21,9 @@ use std::sync::Arc;
 /// The API version `api.version` reports.
 pub const VERSION: u32 = 1;
 
+/// The commit studio was built from, as `api.version` reports it.
+pub const COMMIT: &str = env!("STUDIO_COMMIT");
+
 /// The methods this crate provides: `api.*`, `server.shutdown`, `jobs.*` and `film.*`.
 pub fn standard() -> Registry {
     let mut r = Registry::new();

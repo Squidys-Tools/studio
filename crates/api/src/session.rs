@@ -9,6 +9,7 @@ use film::cli::Loaded;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -80,6 +81,8 @@ pub struct Session {
     next_client: AtomicU64,
     films: Mutex<HashMap<PathBuf, FilmEntry>>,
     jobs: Jobs,
+    /// State that methods outside this crate keep, one value per type.
+    extras: Mutex<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
     shutdown_pending: AtomicBool,
     shutdown: watch::Sender<bool>,
 }
@@ -93,6 +96,7 @@ impl Session {
             next_client: AtomicU64::new(0),
             films: Mutex::new(HashMap::new()),
             jobs: Jobs::default(),
+            extras: Mutex::new(HashMap::new()),
             shutdown_pending: AtomicBool::new(false),
             shutdown: watch::channel(false).0,
         })
@@ -108,6 +112,18 @@ impl Session {
 
     pub fn jobs(&self) -> &Jobs {
         &self.jobs
+    }
+
+    /// The session's one value of type `T`, made with `T::default()` the first time it is
+    /// asked for. Methods outside this crate keep their caches here, such as studio's copy
+    /// players.
+    pub fn extra<T: Any + Send + Sync + Default>(&self) -> Arc<T> {
+        let mut extras = self.extras.lock().unwrap();
+        let value = extras
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Arc::new(T::default()))
+            .clone();
+        value.downcast::<T>().expect("one value per type")
     }
 
     // ------------------------------------------------------------ clients and events

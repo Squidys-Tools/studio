@@ -15,6 +15,9 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::play::CopyPlayer;
 use crate::raster::{Raster, encode_png};
 
@@ -207,6 +210,23 @@ pub fn render_sequence(
     out: &Path,
     opts: &SequenceOptions,
 ) -> Result<SequenceStats, String> {
+    render_sequence_with(player, film, scale, out, opts, &mut |_, _| true)
+}
+
+/// What a sequence its caller stopped fails with.
+pub const STOPPED: &str = "the sequence was stopped";
+
+/// `render_sequence`, telling `on_frame(done, of)` as frames are played. When it answers
+/// false, the sequence waits for the frames already played to be written and fails with
+/// `STOPPED`, leaving no `manifest.json`.
+pub fn render_sequence_with(
+    player: &mut CopyPlayer,
+    film: &film::Film,
+    scale: f32,
+    out: &Path,
+    opts: &SequenceOptions,
+    on_frame: &mut dyn FnMut(u32, u32) -> bool,
+) -> Result<SequenceStats, String> {
     if !(opts.fps.is_finite() && opts.fps > 0.0) {
         return Err(format!("--fps must be positive, got {}", opts.fps));
     }
@@ -230,6 +250,7 @@ pub fn render_sequence(
     // alive, so pointer equality below cannot match a reused address.
     let mut prev: Option<(Raster, u32)> = None;
     let mut totals = WorkerTotals::default();
+    let mut stopped = false;
 
     let played = std::thread::scope(|scope| -> Result<(), String> {
         let (tx, rx): (SyncSender<Job>, Receiver<Job>) = sync_channel(opts.workers.max(1) * 2);
@@ -244,6 +265,10 @@ pub fn render_sequence(
         let mut send_failed = false;
         let mut first_error = None;
         for index in 0..opts.count {
+            if index > 0 && !on_frame(index, opts.count) {
+                stopped = true;
+                break;
+            }
             let play_start = Instant::now();
             let at = f64::from(index) / opts.fps;
             let frame = film::state_at(film, at, &params, &anchors).map_err(|e| e.to_string())?;
@@ -306,6 +331,10 @@ pub fn render_sequence(
         }
     });
     played?;
+    if stopped {
+        return Err(STOPPED.into());
+    }
+    on_frame(opts.count, opts.count);
     stats.encode = totals.encode;
     stats.write = totals.write;
     stats.unique = seen.len() as u32;
@@ -411,36 +440,107 @@ fn run_result(args: &[String]) -> Result<String, String> {
     let film_text =
         std::fs::read_to_string(&film_path).map_err(|e| format!("read {film_path}: {e}"))?;
     let film = film::Film::from_json(&film_text).map_err(|e| e.to_string())?;
-    let mut player = CopyPlayer::load(input, width, height, scale);
-    let load_ms = start.elapsed().as_millis();
-    let workers = default_workers();
-    let opts = SequenceOptions {
+    let req = SequenceRequest {
+        copy: input.to_path_buf(),
+        out: out.to_path_buf(),
+        width,
+        height,
+        scale,
         count,
         fps,
         crop,
         duplicates,
+    };
+    let report = play_sequence(&req, &film, start, &mut |_, _| true)?;
+    Ok(report_line(&report))
+}
+
+/// What `studio copy --frames` prints: counts, sizes in device px, and times in ms.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SequenceReport {
+    pub frames: u32,
+    pub total_ms: u64,
+    /// Rasterized repaints, and repaints whose recording matched the last raster.
+    pub paints: u64,
+    /// The copy's size in CSS px.
+    pub width: u32,
+    pub height: u32,
+    pub reused: u64,
+    /// Distinct rasters, each written once.
+    pub unique: u32,
+    /// The files' size in device px, after any crop.
+    pub out_width: u32,
+    pub out_height: u32,
+    pub workers: usize,
+    pub load_ms: u64,
+    pub play_ms: u64,
+    pub pixels_ms: u64,
+    pub encode_ms: u64,
+    pub write_ms: u64,
+    pub link_ms: u64,
+}
+
+/// One `studio copy --frames` run: the copy, where its frames go, and how to play it.
+pub struct SequenceRequest {
+    pub copy: PathBuf,
+    pub out: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub count: u32,
+    pub fps: f64,
+    pub crop: Option<[f64; 4]>,
+    pub duplicates: Duplicates,
+}
+
+fn ms(d: Duration) -> u64 {
+    d.as_millis() as u64
+}
+
+/// Load the copy, play `film` on it as `req` says and write its frames. `start` is when
+/// the run began, for `totalMs` and `loadMs`; `on_frame` is told each frame, as
+/// `render_sequence_with` tells it.
+pub fn play_sequence(
+    req: &SequenceRequest,
+    film: &film::Film,
+    start: Instant,
+    on_frame: &mut dyn FnMut(u32, u32) -> bool,
+) -> Result<SequenceReport, String> {
+    let mut player = CopyPlayer::load(&req.copy, req.width, req.height, req.scale);
+    let load_ms = ms(start.elapsed());
+    let workers = default_workers();
+    let opts = SequenceOptions {
+        count: req.count,
+        fps: req.fps,
+        crop: req.crop,
+        duplicates: req.duplicates,
         workers,
     };
-    let stats = render_sequence(&mut player, &film, scale, out, &opts)?;
-    Ok(format!(
-        "{{\"frames\":{},\"totalMs\":{},\"paints\":{},\"width\":{},\"height\":{},\"reused\":{},\"unique\":{},\"outWidth\":{},\"outHeight\":{},\"workers\":{},\"loadMs\":{},\"playMs\":{},\"pixelsMs\":{},\"encodeMs\":{},\"writeMs\":{},\"linkMs\":{}}}",
-        stats.frames,
-        start.elapsed().as_millis(),
-        stats.paints,
-        width,
-        height,
-        stats.reused,
-        stats.unique,
-        stats.width,
-        stats.height,
+    let stats = render_sequence_with(&mut player, film, req.scale, &req.out, &opts, on_frame)?;
+    Ok(SequenceReport {
+        frames: stats.frames,
+        total_ms: ms(start.elapsed()),
+        paints: stats.paints,
+        width: req.width,
+        height: req.height,
+        reused: stats.reused,
+        unique: stats.unique,
+        out_width: stats.width,
+        out_height: stats.height,
         workers,
         load_ms,
-        stats.play.as_millis(),
-        stats.pixels.as_millis(),
-        stats.encode.as_millis(),
-        stats.write.as_millis(),
-        stats.link.as_millis()
-    ))
+        play_ms: ms(stats.play),
+        pixels_ms: ms(stats.pixels),
+        encode_ms: ms(stats.encode),
+        write_ms: ms(stats.write),
+        link_ms: ms(stats.link),
+    })
+}
+
+/// The line `studio copy --frames` prints for a report, without its newline.
+pub fn report_line(report: &SequenceReport) -> String {
+    serde_json::to_string(report).expect("a report is JSON")
 }
 
 pub fn run(args: &[String]) {

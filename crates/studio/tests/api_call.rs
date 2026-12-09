@@ -340,3 +340,86 @@ fn a_job_method_waits_for_its_job_and_prints_the_twin_score_json() {
     assert_eq!(code, 1, "{v}");
     assert!(v["message"].as_str().unwrap().contains("nowhere"), "{v}");
 }
+
+/// A line with its times (`"fooMs":12` and ` in 1.2s`) as T, so two runs compare.
+fn untimed(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = ["Ms\":", " in "]
+        .iter()
+        .filter_map(|m| rest.find(m).map(|i| i + m.len()))
+        .min()
+    {
+        out.push_str(&rest[..i]);
+        out.push('T');
+        rest = rest[i..].trim_start_matches(|c: char| c.is_ascii_digit() || c == '.');
+    }
+    out + rest
+}
+
+#[test]
+fn every_job_method_says_what_its_command_prints() {
+    let t = temp("jobs");
+    let dir = t.0.as_path();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    for name in ["animated.html", "play.html", "assets/animated-dot.png"] {
+        let to = dir.join("copies").join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(fixtures.join("copies").join(name), to).unwrap();
+    }
+    for name in ["animated.film.json", "copy-play.film.json"] {
+        std::fs::copy(fixtures.join("film").join(name), dir.join(name)).unwrap();
+    }
+    let root = dir.to_str().unwrap();
+    let text = |method: &str, params: Value| {
+        let (code, out) = studio(dir, &["call", method, &params.to_string(), "--root", root, "--text"]);
+        assert_eq!(code, 0, "{method}: {out}");
+        out
+    };
+    let cases: [(&[&str], &str, Value); 4] = [
+        (
+            &["copy", "copies/animated.html", "a", "200", "100", "2", "--film",
+              "animated.film.json", "--frames", "30", "--fps", "30", "--crop", "0,0,100,50"],
+            "copy.sequence",
+            json!({"copy": "copies/animated.html", "film": "animated.film.json", "frames": 30,
+                   "fps": 30, "width": 200, "height": 100, "scale": 2, "out": "b",
+                   "crop": [0, 0, 100, 50]}),
+        ),
+        (
+            &["render", "copy-play.film.json", "f", "--size", "64x36", "--to", "0.1",
+              "--warp", "--taps", "8", "--twin", "copies/play.html"],
+            "render.start",
+            json!({"film": "copy-play.film.json", "out": "f", "size": [64, 36], "to": 0.1,
+                   "warp": true, "taps": 8, "twin": "copies/play.html"}),
+        ),
+        (
+            &["render", "copy-play.film.json", "v.mp4", "--size", "64x36", "--to", "0.1",
+              "--warp", "--taps", "8"],
+            "render.start",
+            json!({"film": "copy-play.film.json", "out": "v.mp4", "size": [64, 36],
+                   "to": 0.1, "warp": true, "taps": 8}),
+        ),
+        (
+            &["sound", "copy-play.film.json", "s.wav"],
+            "sound.bounce",
+            json!({"film": "copy-play.film.json", "out": "s.wav"}),
+        ),
+    ];
+    for (args, method, params) in cases {
+        let (code, printed) = studio(dir, args);
+        assert_eq!(code, 0, "{args:?}");
+        assert_eq!(untimed(&text(method, params)), untimed(&printed), "{method}");
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.join("a")).unwrap().count(),
+        std::fs::read_dir(dir.join("b")).unwrap().count()
+    );
+    // A failed job: 1 and its error, as the command says it.
+    let (code, v) = call(
+        dir,
+        "render.start",
+        json!({"film": "copy-play.film.json", "out": "odd.mp4", "size": [63, 36], "warp": true}),
+    );
+    assert_eq!(code, 1, "{v}");
+    assert_eq!(v["message"], "H.264 needs an even width and height, not 63x36");
+}

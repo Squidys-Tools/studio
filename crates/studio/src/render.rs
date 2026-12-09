@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::play::{CopyPlayer, CopyProfile};
@@ -129,7 +129,16 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
 
 /// What the window shows: nothing (the dead-glass placeholder), a still image, or a copy
 /// played at each frame's film time.
-enum Twin {
+pub enum Twin<'a> {
+    None,
+    Still(Raster),
+    /// With `anchors`, the film reads those instead of the copy's as last laid out, so a
+    /// player that already played other frames gives what a fresh one gives.
+    Copy { player: &'a mut CopyPlayer, anchors: Option<Anchors> },
+}
+
+/// A twin as `--twin` names it, loaded and owned.
+pub enum TwinSource {
     None,
     Still(Raster),
     Copy(Box<CopyPlayer>),
@@ -147,31 +156,52 @@ struct RenderProfile {
     encode_wait: Duration,
 }
 
-impl Twin {
-    fn load(path: Option<&Path>) -> Result<Self, String> {
-        let Some(path) = path else { return Ok(Twin::None) };
-        if path.extension().and_then(|e| e.to_str()) == Some("png") {
-            let img = image::open(path).map_err(|e| format!("read twin png: {e}"))?.to_rgba8();
-            let (width, height) = (img.width(), img.height());
-            return Ok(Twin::Still(Raster { rgba: Arc::new(img.into_raw()), width, height, layout_ms: 0 }));
+impl TwinSource {
+    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+        let Some(path) = path else { return Ok(TwinSource::None) };
+        if is_png(path) {
+            return Ok(TwinSource::Still(load_still(path)?));
         }
-        Ok(Twin::Copy(Box::new(CopyPlayer::load(path, TWIN_WIDTH, TWIN_HEIGHT, TWIN_SCALE))))
+        Ok(TwinSource::Copy(Box::new(CopyPlayer::load(path, TWIN_WIDTH, TWIN_HEIGHT, TWIN_SCALE))))
     }
 
+    pub fn twin(&mut self) -> Twin<'_> {
+        match self {
+            TwinSource::None => Twin::None,
+            TwinSource::Still(raster) => Twin::Still(raster.clone()),
+            TwinSource::Copy(player) => Twin::Copy { player, anchors: None },
+        }
+    }
+}
+
+/// Whether `--twin` names a still image rather than a copy.
+pub fn is_png(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()) == Some("png")
+}
+
+pub fn load_still(path: &Path) -> Result<Raster, String> {
+    let img = image::open(path).map_err(|e| format!("read twin png: {e}"))?.to_rgba8();
+    let (width, height) = (img.width(), img.height());
+    Ok(Raster { rgba: Arc::new(img.into_raw()), width, height, layout_ms: 0 })
+}
+
+impl Twin<'_> {
     /// The anchors film expressions read: the copy's, as last laid out.
     fn anchors(&self) -> Anchors {
         match self {
-            Twin::Copy(player) => player.anchors(),
+            Twin::Copy { anchors: Some(anchors), .. } => anchors.clone(),
+            Twin::Copy { player, .. } => player.anchors(),
             _ => Anchors::default(),
         }
     }
 
     fn frame(&mut self, film: &Film, frame: &film::Frame, params: &BTreeMap<String, f64>) -> Result<Option<Raster>, String> {
+        let anchors = self.anchors();
         match self {
             Twin::None => Ok(None),
             Twin::Still(raster) => Ok(Some(raster.clone())),
-            Twin::Copy(player) => {
-                let script = script_at(film, frame.t, params, &player.anchors()).map_err(|e| e.to_string())?;
+            Twin::Copy { player, .. } => {
+                let script = script_at(film, frame.t, params, &anchors).map_err(|e| e.to_string())?;
                 Ok(Some(player.frame(frame, &script)))
             }
         }
@@ -179,15 +209,90 @@ impl Twin {
 
     fn copy_profile(&self) -> CopyProfile {
         match self {
-            Twin::Copy(player) => player.profile,
+            Twin::Copy { player, .. } => player.profile,
             _ => CopyProfile::default(),
         }
     }
 }
 
-const TWIN_WIDTH: u32 = 1440;
-const TWIN_HEIGHT: u32 = 900;
-const TWIN_SCALE: f32 = 2.0;
+pub const TWIN_WIDTH: u32 = 1440;
+pub const TWIN_HEIGHT: u32 = 900;
+pub const TWIN_SCALE: f32 = 2.0;
+
+/// What a render its caller stopped fails with.
+pub const STOPPED: &str = "the render was stopped";
+
+/// What a render tells its caller while it runs.
+pub struct RenderHooks<'a> {
+    /// After each frame is written: frames done and of how many. False stops the render.
+    pub frame: &'a mut dyn FnMut(u64, u64) -> bool,
+    /// A line `studio render` prints to stderr, without its newline.
+    pub note: &'a mut dyn FnMut(&str),
+}
+
+impl RenderHooks<'_> {
+    /// Hooks that say nothing and never stop the render, for `f` to render with.
+    pub fn quiet<R>(f: impl FnOnce(RenderHooks) -> R) -> R {
+        f(RenderHooks { frame: &mut |_, _| true, note: &mut |_| {} })
+    }
+}
+
+pub struct Rendered {
+    pub frames: u64,
+    pub seconds: f64,
+    /// The `STUDIO_RENDER_PROFILE` summary, printed after the result line.
+    pub profile: Option<String>,
+}
+
+/// The line `studio render` prints when it is done, without its newline.
+pub fn rendered_line(frames: u64, seconds: f64, out: &str) -> String {
+    format!("rendered {frames} frame{} in {seconds:.1}s to {out}", if frames == 1 { "" } else { "s" })
+}
+
+/// The `ffmpeg` this render spawned. Unless it finished, dropping it kills that process
+/// and removes what it wrote, so a render that fails or is stopped leaves no file that
+/// looks complete.
+struct Encoder {
+    child: Child,
+    out: PathBuf,
+    finished: bool,
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.out);
+    }
+}
+
+/// Files a render made, removed when it is dropped unless kept.
+#[derive(Default)]
+struct Scratch {
+    files: Vec<PathBuf>,
+    keep: bool,
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        if !self.keep {
+            for f in &self.files {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+    }
+}
+
+/// A temp path for a render's sound mix: one per render, so renders in one process (jobs
+/// in `studio serve`) don't share it.
+fn mix_path() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    std::env::temp_dir().join(format!("studio-render-{}-{n}.wav", std::process::id()))
+}
 
 pub fn run(args: &[String]) {
     if let Err(error) = run_result(args) {
@@ -201,11 +306,44 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let args = parse_args(args)?;
     let source = std::fs::read_to_string(&args.film).map_err(|e| format!("read {}: {e}", args.film.display()))?;
     let film = Film::from_json(&source).map_err(|e| e.to_string())?;
+    let mut twin = None;
+    let (twin_slot, twin_path) = (&mut twin, args.twin.clone());
+    let rendered = render_film(
+        &film,
+        &args,
+        move || Ok(twin_slot.insert(TwinSource::load(twin_path.as_deref())?).twin()),
+        RenderHooks {
+            frame: &mut |done, of| {
+                eprint!("\rrender frame {done}/{of}");
+                if done == of {
+                    eprintln!();
+                }
+                true
+            },
+            note: &mut |line| eprintln!("{line}"),
+        },
+    )?;
+    println!("{}", rendered_line(rendered.frames, rendered.seconds, &args.out.display().to_string()));
+    if let Some(profile) = rendered.profile {
+        eprintln!("{profile}");
+    }
+    Ok(())
+}
+
+/// Render `film` as `args` say, writing `args.out`. `twin` gives what the window shows; it
+/// is asked for once the stage is made.
+pub fn render_film<'t>(
+    film: &Film,
+    args: &RenderArgs,
+    twin: impl FnOnce() -> Result<Twin<'t>, String>,
+    hooks: RenderHooks,
+) -> Result<Rendered, String> {
+    let RenderHooks { frame: on_frame, note } = hooks;
     let params = film.resolve_params(&args.params).map_err(|e| e.to_string())?;
     let (width, height) = args.size;
     let mut stage = Stage::new(width, height, Options { taps: args.taps, msaa: 4, warp: args.warp }).map_err(|e| e.to_string())?;
 
-    let mut twin = Twin::load(args.twin.as_deref())?;
+    let mut twin = twin()?;
 
     let (first, frames) = if let Some(at) = args.at {
         if at < 0.0 { return Err("--at must not be negative".into()); }
@@ -223,13 +361,15 @@ fn run_result(args: &[String]) -> Result<(), String> {
     }
 
     // Video carries the film's own mix unless --audio names a WAV or --silent drops it.
+    let mut scratch = Scratch::default();
     let mut mixed: Option<PathBuf> = None;
     if video && !args.silent && args.audio.is_none() {
         let started = Instant::now();
-        let mix = sound::render_film_audio(&film, &params, &twin.anchors()).map_err(|e| e.to_string())?;
-        let path = std::env::temp_dir().join(format!("studio-render-{}.wav", std::process::id()));
+        let mix = sound::render_film_audio(film, &params, &twin.anchors()).map_err(|e| e.to_string())?;
+        let path = mix_path();
+        scratch.files.push(path.clone());
         sound::write_wav(&path, &mix)?;
-        eprintln!("mixed sound in {:.1}s", started.elapsed().as_secs_f64());
+        note(&format!("mixed sound in {:.1}s", started.elapsed().as_secs_f64()));
         mixed = Some(path);
     }
     let audio = if args.silent { None } else { args.audio.clone().or_else(|| mixed.clone()) };
@@ -238,16 +378,16 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let mut titles_key = None;
     let mut profile = RenderProfile::default();
     let profile_frames = std::env::var("STUDIO_RENDER_PROFILE").is_ok_and(|v| v == "frames");
-    let mut render_one = |stage: &mut Stage, frame_index: u64| -> Result<Vec<u8>, String> {
+    let mut render_one = |stage: &mut Stage, twin: &mut Twin, frame_index: u64| -> Result<Vec<u8>, String> {
         let t = frame_index as f64 / FPS as f64;
         let state_start = Instant::now();
-        let frame = state_at(&film, t, &params, &twin.anchors()).map_err(|e| e.to_string())?;
+        let frame = state_at(film, t, &params, &twin.anchors()).map_err(|e| e.to_string())?;
         let state_elapsed = state_start.elapsed();
         let state_ms = state_elapsed.as_secs_f64() * 1000.0;
         profile.state += state_elapsed;
         // The player hands back the same buffer while the copy is unchanged; upload only new ones.
         let copy_start = Instant::now();
-        let raster = twin.frame(&film, &frame, &params)?;
+        let raster = twin.frame(film, &frame, &params)?;
         let copy_elapsed = copy_start.elapsed();
         let copy_ms = copy_elapsed.as_secs_f64() * 1000.0;
         profile.copy += copy_elapsed;
@@ -277,7 +417,7 @@ fn run_result(args: &[String]) -> Result<(), String> {
         let stage_ms = stage_elapsed.as_secs_f64() * 1000.0;
         profile.stage += stage_elapsed;
         if profile_frames {
-            eprintln!("profile frame {frame_index}: stateMs={state_ms:.2} copyMs={copy_ms:.2} uploadMs={upload_ms:.2} stageMs={stage_ms:.2}");
+            note(&format!("profile frame {frame_index}: stateMs={state_ms:.2} copyMs={copy_ms:.2} uploadMs={upload_ms:.2} stageMs={stage_ms:.2}"));
         }
         pixels
     };
@@ -289,41 +429,49 @@ fn run_result(args: &[String]) -> Result<(), String> {
             wav_path: audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
             out_path: args.out.to_string_lossy().into_owned(),
         };
-        let mut child = Command::new("ffmpeg").args(ffmpeg_args(&plan)).stdin(Stdio::piped()).spawn()
+        let child = Command::new("ffmpeg").args(ffmpeg_args(&plan)).stdin(Stdio::piped()).spawn()
             .map_err(|e| format!("spawn ffmpeg on PATH: {e}"))?;
-        let mut stdin = child.stdin.take().ok_or("ffmpeg stdin")?;
+        let mut encoder = Encoder { child, out: args.out.clone(), finished: false };
+        let mut stdin = encoder.child.stdin.take().ok_or("ffmpeg stdin")?;
         for index in 0..frames {
-            let pixels = render_one(&mut stage, first + index)?;
+            let pixels = render_one(&mut stage, &mut twin, first + index)?;
             let write_start = Instant::now();
             stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
             profile.write += write_start.elapsed();
             written += 1;
-            eprint!("\rrender frame {}/{}", index + 1, frames);
+            if !on_frame(index + 1, frames) {
+                return Err(STOPPED.into());
+            }
         }
         drop(stdin);
-        eprintln!();
         let wait_start = Instant::now();
-        let status = child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
+        let status = encoder.child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
         profile.encode_wait += wait_start.elapsed();
-        if let Some(path) = &mixed { let _ = std::fs::remove_file(path); }
+        drop(scratch);
         if !status.success() { return Err(format!("ffmpeg exited with {status}")); }
+        encoder.finished = true;
     } else {
+        // Frames written to a directory are removed again if the render stops or fails.
+        let mut frames_written = Scratch::default();
         if !single_png { std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?; }
         for index in 0..frames {
-            let pixels = render_one(&mut stage, first + index)?;
+            let pixels = render_one(&mut stage, &mut twin, first + index)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
             let write_start = Instant::now();
             write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
             profile.write += write_start.elapsed();
+            frames_written.files.push(path);
             written += 1;
-            eprint!("\rrender frame {}/{}", index + 1, frames);
+            if !on_frame(index + 1, frames) {
+                return Err(STOPPED.into());
+            }
         }
-        eprintln!();
+        frames_written.keep = true;
     }
-    println!("rendered {written} frame{} in {:.1}s to {}", if written == 1 { "" } else { "s" }, start.elapsed().as_secs_f64(), args.out.display());
-    if std::env::var_os("STUDIO_RENDER_PROFILE").is_some() {
+    let seconds = start.elapsed().as_secs_f64();
+    let profile = std::env::var_os("STUDIO_RENDER_PROFILE").is_some().then(|| {
         let copy = twin.copy_profile();
-        eprintln!(
+        format!(
             "render profile: {{\"stateMs\":{:.2},\"copyApplies\":{},\"copyPaints\":{},\"copyMs\":{:.2},\"copyApplyMs\":{:.2},\"copyLayoutMs\":{:.2},\"copyPaintMs\":{:.2},\"uploads\":{},\"uploadMs\":{:.2},\"titlesMs\":{:.2},\"stageMs\":{:.2},\"writeMs\":{:.2},\"encodeWaitMs\":{:.2}}}",
             profile.state.as_secs_f64() * 1000.0,
             copy.applies,
@@ -338,7 +486,7 @@ fn run_result(args: &[String]) -> Result<(), String> {
             profile.stage.as_secs_f64() * 1000.0,
             profile.write.as_secs_f64() * 1000.0,
             profile.encode_wait.as_secs_f64() * 1000.0,
-        );
-    }
-    Ok(())
+        )
+    });
+    Ok(Rendered { frames: written, seconds, profile })
 }

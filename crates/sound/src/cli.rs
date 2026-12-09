@@ -45,39 +45,65 @@ fn render_to_files(
 ) -> Result<String, String> {
     let text = std::fs::read_to_string(film_path).map_err(|e| format!("{film_path}: {e}"))?;
     let film = Film::from_json(&text).map_err(|e| format!("{film_path}: {e}"))?;
-    let params = crate::resolve_sound_params(&film, &BTreeMap::new());
+    let bounced = bounce(&film, film_path, Path::new(out_path), stems_dir.map(Path::new))?;
+    Ok(bounce_line(&bounced))
+}
+
+/// What `studio sound` measured in the mix it wrote.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounced {
+    /// Seconds of sound.
+    pub duration: f64,
+    /// Integrated loudness in LUFS.
+    pub integrated: f64,
+    /// True peak in dBTP.
+    pub true_peak: f64,
+}
+
+/// The line `studio sound` prints, without its newline.
+pub fn bounce_line(b: &Bounced) -> String {
+    format!(
+        "{:.3} s, {:.1} LUFS integrated, {:.1} dBTP true peak",
+        b.duration, b.integrated, b.true_peak
+    )
+}
+
+/// Mix `film` (named `film_name` in errors) to the WAV `out`, and with `stems`, each stem
+/// and the reverb return to a WAV in that directory.
+pub fn bounce(
+    film: &Film,
+    film_name: &str,
+    out: &Path,
+    stems: Option<&Path>,
+) -> Result<Bounced, String> {
+    let params = crate::resolve_sound_params(film, &BTreeMap::new());
     let anchors = Anchors {
         lenient: true,
         ..Anchors::default()
     };
     let mix =
-        render_film_audio(&film, &params, &anchors).map_err(|e| format!("{film_path}: {e}"))?;
-    write_wav(out_path, &mix)?;
-    if let Some(dir) = stems_dir {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{dir}: {e}"))?;
+        render_film_audio(film, &params, &anchors).map_err(|e| format!("{film_name}: {e}"))?;
+    write_wav(out, &mix)?;
+    if let Some(dir) = stems {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for (stem, channels) in &mix.stems {
             let refs: Vec<&[f32]> = channels.iter().map(Vec::as_slice).collect();
             crate::render::write_channels_wav(
-                Path::new(dir).join(format!("{}.wav", stem.as_str())),
+                dir.join(format!("{}.wav", stem.as_str())),
                 &refs,
                 mix.sample_rate,
             )?;
         }
         let refs: Vec<&[f32]> = mix.reverb.iter().map(Vec::as_slice).collect();
-        crate::render::write_channels_wav(
-            Path::new(dir).join("reverb.wav"),
-            &refs,
-            mix.sample_rate,
-        )?;
+        crate::render::write_channels_wav(dir.join("reverb.wav"), &refs, mix.sample_rate)?;
     }
     let loudness = crate::loudness::measure_loudness(
         &vec![mix.left.clone(), mix.right.clone()],
         mix.sample_rate,
     );
-    Ok(format!(
-        "{:.3} s, {:.1} LUFS integrated, {:.1} dBTP true peak",
-        mix.duration(),
-        loudness.integrated,
-        loudness.true_peak
-    ))
+    Ok(Bounced {
+        duration: mix.duration(),
+        integrated: loudness.integrated,
+        true_peak: loudness.true_peak,
+    })
 }

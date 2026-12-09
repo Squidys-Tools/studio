@@ -39,8 +39,8 @@ Every result has `text`: the lines the matching CLI command prints, for agents a
 ## Session state
 
 - **Films** are named by path, relative to the root. The session parses a film once and reparses it when its file changes on disk; when that happens, it sends `film.changed {film}`, with `film` the path relative to the root, written with `/`. `studio serve` looks for changes every 250 ms, and any request for a film looks too. An `apply` or `shift` from any client that writes the file also sends it.
-- **Copy players** are cached by (copy, width, height, scale), so scrubbing a copy pays for loading it once.
-- **Frames** come back as file paths under `.scratch/api/` in the root, named by a hash of what made them, so repeating a request reuses the file. A later version will hand the UI shared D3D11 textures instead; the params will gain a `share` flag, and paths will stay for agents.
+- **Copy players** are cached by (copy, width, height, scale), so scrubbing a copy pays for loading it once. A Blitz document cannot move between threads, so each player lives on a thread of its own; the session keeps the last four used. A player whose HTML changed on disk loads again (the copy's assets are not watched). The film reads the anchors the copy measured at load, as `studio copy --at` and `studio render --at` do, so a player that played other frames gives the same frame as a fresh one.
+- **Frames** come back as file paths under `.scratch/api/` in the root, relative to the root and written with `/`, named by a hash of what made them: the method, the build's commit, the film's text, the copy's or twin's bytes, the time and every param. Repeating a request reuses the file, and `reused` says so; a film or copy changed on disk hashes differently, so a stale frame is never served. Files are written whole (to a `.partial` name, then renamed). A later version will hand the UI shared D3D11 textures instead; the params will gain a `share` flag, and paths will stay for agents.
 - **Jobs** have an id, a kind, a status (`running`, `done`, `failed`, `cancelled`) and progress. `jobs.list` shows them and `jobs.cancel` stops one.
 
 ## Methods
@@ -63,29 +63,31 @@ Version 1 has these methods. Each is a thin layer over code the CLI already has.
 | `film.apply` | `{film, ops, dry?, force?}` | `{text, written, problems, newProblems}`; ops as in docs/film-cli.md: one op, a list, or ops as text |
 | `film.shift` | `{film, t, by, dry?, force?}` | `{text, written, problems, newProblems}` |
 | `film.params` | `{film}` | `{text, params: {name: {value, min, max, step, unit, label}}}` |
-| `copy.frame` | `{copy, film?, t?, width, height, scale}` | `{path, width, height, boxes}`: the copy at film time t |
-| `copy.sequence` | `{copy, film, frames, fps, width, height, scale, out, crop?, unique?}` | job; ends with the stats `studio copy --frames` prints |
-| `stage.frame` | `{film, t, size, twin?, pass?}` | `{path}`: one film frame, or one pass of it |
-| `render.start` | `{film, out, twin?, size?, from?, to?, silent?}` | job; as `studio render` |
-| `sound.bounce` | `{film, out, stems?}` | job; as `studio sound` |
+| `copy.frame` | `{copy, film?, t?, width, height, scale}` | `{text, path, width, height, boxes, reused}`: the copy's color layer at film time t (0 by default), as `studio copy --film --at` paints `color.png`; without a film, the copy as it loads. `width` and `height` are device px; `boxes` has `boxes.json`'s facts, with `anchors` a list in paint order, each with its `name` |
+| `copy.sequence` | `{copy, film, frames, fps, width, height, scale, out, crop?: [x, y, w, h], unique?}` | job; ends with the stats `studio copy --frames` prints, and `text`, that line |
+| `stage.frame` | `{film, t, size: [w, h], twin?, pass?, taps?, warp?, params?}` | `{text, path, width, height, reused}`: one film frame, or one pass of it (`scene`, `depth`, `coc`, `dof`, `bloom`, `final`), as `studio render --at` renders it |
+| `render.start` | `{film, out, twin?, size?: [w, h], from?, to?, at?, audio?, silent?, taps?, warp?, pass?, params?}` | job; as `studio render`, ending with `{text, frames, seconds, out}` |
+| `sound.bounce` | `{film, out, stems?}` | job; as `studio sound`, ending with `{text, duration, integrated, truePeak}` |
 | `twin.score` | `{reference, candidate, crops?, scale?}` | job; ends with the `studio twin score` JSON and `text`, the summary it prints to stderr; `crops` are `name=x,y,w,h`, as `--crop` takes them |
 
-A job method answers at once with `{text, job}`. Job events: `job.progress {job, done, of}`, then exactly one of `job.done {job, result}`, `job.failed {job, error}` (an error object) or `job.cancelled {job}`. Progress only grows, and is sent about once a percent. The last event goes out before the job's status changes, so a client that cancels hears `job.cancelled` before the answer to `jobs.cancel`, which waits up to 30 s for the job to stop.
+`copy.frame` and `stage.frame` answer `text` `wrote <path>` or `reused <path>`; the CLI has no command that writes one frame there. The jobs' `text` is the line their command prints.
+
+A job method answers at once with `{text, job}`. Job events: `job.progress {job, done, of}`, then exactly one of `job.done {job, result}`, `job.failed {job, error}` (an error object) or `job.cancelled {job}`. Progress only grows, and is sent about once a percent. `copy.sequence` and `render.start` report a step per frame and stop between frames when cancelled: a sequence then leaves no `manifest.json` (as one that fails), and a render kills the `ffmpeg` it spawned and removes what it wrote, video or frames, as it does when it fails. `sound.bounce` mixes in one step, so a cancel stops it only before it starts. The last event goes out before the job's status changes, so a client that cancels hears `job.cancelled` before the answer to `jobs.cancel`, which waits up to 30 s for the job to stop.
 
 `api.schema` (and `studio api schema`) has `methods.<name>.params`, `.result` and, for a job, `.jobResult`; `event`, the params of every event; `error`; and `$defs`, which every `$ref` points into.
 
 ## Code
 
 - `crates/api`: the session, the method registry (name, params type, result type, handler), the jobs, the JSON-RPC framing, the pipe and stdio servers, and the schema, with the methods that need only `film` (`api.*`, `server.*`, `jobs.*`, `film.*`). Param and result types derive `serde` and `schemars`, so the schema comes from the same types the handlers use. The pipe server is tokio's `net::windows::named_pipe`.
-- Methods that need the renderer and scorers live in `crates/studio/src/methods.rs`, which adds them to the registry, since `studio` depends on `api` and not the other way round. Handlers call into `film`, `sound` and `studio`. Where a CLI command only prints, it is split into a function that returns its text and data, with the CLI printing that.
+- Methods that need the renderer and scorers live in `crates/studio/src/methods/` (`frames.rs` for `copy.frame` and `stage.frame`, `work.rs` for the jobs), which adds them to the registry, since `studio` depends on `api` and not the other way round. Handlers call into `film`, `sound` and `studio`. Where a CLI command only prints, it is split into a function that returns its text and data, with the CLI printing that: `sequence::play_sequence`, `render::render_film` and `sound::cli::bounce`, each taking a callback told every frame that can stop it. Session state that `studio` keeps, such as its copy players, lives in `Session::extra`.
 - The `studio` binary dispatches `serve`, `call` and `api` to `crates/api` with that registry.
 
 ## Tests
 
 - Framing: every error code, notifications, a malformed line not ending the connection.
-- Each method called in-process against the fixture films and copies.
-- CLI parity: `studio call film.look` text equals `film look` output, and the same for the other film commands.
-- End to end: spawn `studio serve --pipe <unique>`, connect two clients, run `film.look`, an `apply` that sends `film.changed` to both, a job with progress events, a cancel, and `server.shutdown`. The test sets `STUDIO_API_TEST_JOB_STEP_MS`, which slows every job step, so the job it cancels is still running.
+- Each method called in-process against the fixture films and copies: the frames are the CLI's pixels, a repeated frame is reused without painting, a changed film or copy is not served stale, a cancel stops `copy.sequence` and `render.start` mid-job, and bad input fails.
+- CLI parity: `studio call film.look` text equals `film look` output, and the same for the other film commands and the jobs, with times masked.
+- End to end: spawn `studio serve --pipe <unique>`, connect two clients, run `film.look`, an `apply` that sends `film.changed` to both, a job with progress events, `copy.frame` twice, a `copy.sequence` job, a cancel, and `server.shutdown`. The test sets `STUDIO_API_TEST_JOB_STEP_MS`, which slows every job step, so the job it cancels is still running.
 
 ## Later
 

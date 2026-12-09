@@ -1,6 +1,9 @@
 //! The command API methods that need studio's renderer and scorers, added to the API
-//! crate's own. Phase 2 adds `copy.frame`, `copy.sequence`, `stage.frame`,
-//! `render.start` and `sound.bounce` here.
+//! crate's own: `copy.frame` and `stage.frame` (frames.rs), the jobs `copy.sequence`,
+//! `render.start` and `sound.bounce` (work.rs), and `twin.score` here.
+
+pub mod frames;
+pub mod work;
 
 use crate::twin;
 use api::{Failure, JobCtx, Registry};
@@ -111,6 +114,8 @@ fn twin_score(job: &JobCtx, p: TwinScoreParams) -> Result<TwinScore, Failure> {
 }
 
 pub fn add(r: &mut Registry) {
+    frames::add(r);
+    work::add(r);
     r.add_job(
         "twin.score",
         "score a candidate frame sequence against a reference (`studio twin score`)",
