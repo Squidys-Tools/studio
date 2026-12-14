@@ -1,4 +1,5 @@
 pub mod copy;
+pub mod copy_assets;
 pub mod methods;
 pub mod play;
 pub mod raster;

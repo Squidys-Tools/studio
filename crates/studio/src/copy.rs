@@ -9,7 +9,7 @@ use peniko::kurbo::Rect;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, create_dir_all};
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use style::computed_values::overflow_x::T as Overflow;
@@ -101,6 +101,7 @@ struct CheckPaintData {
 
 struct RenderedCopy {
     copy: CopyRender,
+    assets: Vec<PathBuf>,
     document: blitz_html::HtmlDocument,
     check_paint: CheckPaintData,
     css_errors: Vec<CssParseError>,
@@ -1244,6 +1245,7 @@ pub(crate) fn render_document_copy(
 /// Render all layers of one copy. `width`/`height` are CSS px; outputs are device px.
 fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCopy {
     let loaded = load_document(input, width, height, scale);
+    let asset_log = loaded.assets;
     let html = loaded.html;
     let layout_ms = loaded.layout_ms;
     let mut document = loaded.document;
@@ -1252,6 +1254,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
         painted,
         anchor_nodes,
     } = render_document_copy(&mut document, width, height, scale, layout_ms);
+    let assets = asset_log.files();
 
     let mut anchored = HashSet::new();
     let mut painting = HashSet::new();
@@ -1277,6 +1280,7 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
 
     RenderedCopy {
         copy,
+        assets,
         document,
         check_paint: CheckPaintData {
             painted,
@@ -1292,6 +1296,16 @@ fn render_inner(input: &Path, width: u32, height: u32, scale: f32) -> RenderedCo
 
 pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> CopyRender {
     render_inner(input, width, height, scale).copy
+}
+
+pub(crate) fn render_with_assets(
+    input: &Path,
+    width: u32,
+    height: u32,
+    scale: f32,
+) -> (CopyRender, Vec<PathBuf>) {
+    let rendered = render_inner(input, width, height, scale);
+    (rendered.copy, rendered.assets)
 }
 
 fn style_source_node(source: &str) -> Option<NodeId> {
@@ -1454,6 +1468,7 @@ fn overpaint_warnings(copy: &CopyRender, data: &CheckPaintData) -> Vec<Overpaint
 pub fn check(input: &Path, width: u32, height: u32, scale: f32) -> CheckReport {
     let RenderedCopy {
         copy,
+        assets: _,
         document,
         check_paint,
         css_errors,

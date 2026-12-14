@@ -7,10 +7,18 @@ use blitz_dom::{util::Color, DocumentConfig};
 use blitz_html::HtmlDocument;
 use blitz_net::Provider;
 use blitz_paint::paint_scene;
+use blitz_traits::net::{NetHandler, NetProvider, Request};
 use blitz_traits::shell::{ColorScheme, Viewport};
 use peniko::kurbo::Rect;
 use peniko::Fill;
-use std::{fs::File, io::BufWriter, path::Path, sync::Arc, time::Instant};
+use std::collections::BTreeSet;
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 #[derive(Clone)]
 pub struct Raster {
@@ -27,10 +35,47 @@ impl Raster {
     }
 }
 
+/// The local files Blitz has tried to fetch for one document, successes and failures
+/// alike: a missing file is still a dependency because creating it changes the frame.
+#[derive(Default)]
+pub(crate) struct AssetLog {
+    files: Mutex<BTreeSet<PathBuf>>,
+}
+
+impl AssetLog {
+    pub(crate) fn insert(&self, path: PathBuf) {
+        self.files.lock().unwrap().insert(path);
+    }
+
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
+        self.files.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+/// A `blitz-net` provider that records every `file:` request at the point Blitz makes
+/// it. This observes the document's real resource graph rather than guessing at URLs in
+/// its HTML or CSS.
+struct TrackingProvider {
+    inner: Arc<Provider>,
+    assets: Arc<AssetLog>,
+}
+
+impl NetProvider for TrackingProvider {
+    fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        if request.url.scheme() == "file"
+            && let Ok(path) = request.url.to_file_path()
+        {
+            self.assets.insert(path);
+        }
+        self.inner.fetch(doc_id, request, handler);
+    }
+}
+
 pub(crate) struct LoadedDocument {
     pub document: HtmlDocument,
     pub html: String,
     pub layout_ms: u128,
+    pub assets: Arc<AssetLog>,
 }
 
 /// Parse a copy, load its asynchronous resources and resolve style and layout once.
@@ -48,7 +93,9 @@ pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -
         .expect("tokio");
     let _guard = runtime.enter();
     let start = Instant::now();
-    let net = Arc::new(Provider::new(None));
+    let inner_net = Arc::new(Provider::new(None));
+    let assets = Arc::new(AssetLog::default());
+    let net = Arc::new(TrackingProvider { inner: Arc::clone(&inner_net), assets: Arc::clone(&assets) });
     let pw = (width as f32 * scale) as u32;
     let ph = (height as f32 * scale) as u32;
 
@@ -56,7 +103,7 @@ pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -
         &html,
         DocumentConfig {
             base_url: Some(base),
-            net_provider: Some(Arc::clone(&net) as _),
+            net_provider: Some(net),
             viewport: Some(Viewport::new(pw, ph, scale, ColorScheme::Light)),
             ..Default::default()
         },
@@ -64,7 +111,7 @@ pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -
     // Images, fonts and stylesheets arrive asynchronously; resolve until the queue drains.
     loop {
         document.resolve(0.0);
-        if net.is_empty() {
+        if inner_net.is_empty() {
             break;
         }
         std::thread::yield_now();
@@ -75,6 +122,7 @@ pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -
         document,
         html,
         layout_ms,
+        assets,
     }
 }
 
