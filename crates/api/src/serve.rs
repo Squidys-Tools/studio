@@ -17,11 +17,78 @@ pub fn pipe_path(name: Option<&str>) -> String {
     }
 }
 
-/// Who may open the pipe: its owner (the user who started the server) and SYSTEM. The
-/// default for a named pipe also lets Everyone and Anonymous read it.
-const PIPE_SDDL: &str = "D:P(A;;GA;;;OW)(A;;GA;;;SY)";
+/// Who may open the pipe: the user who started the server and SYSTEM. The default for a
+/// named pipe also lets Everyone and Anonymous read it. The owner is written explicitly:
+/// when an elevated process creates an object, Windows can instead make
+/// BUILTIN\Administrators its owner, handing every administrator owner control. Access does
+/// not use OWNER RIGHTS either; it names the user exactly rather than depending on ownership.
+fn pipe_sddl() -> Result<String, String> {
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-/// Security attributes for each pipe instance, made from `PIPE_SDDL`.
+    struct Token(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: OpenProcessToken returned this handle and it is closed once.
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the process pseudo-handle is valid and `token` is writable handle storage.
+    let ok = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    if ok == 0 {
+        return Err(format!(
+            "pipe security: open the process token: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let token = Token(token);
+
+    let mut len = 0;
+    // SAFETY: a null buffer only asks for the required length.
+    let _ = unsafe { GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &mut len) };
+    if len == 0 {
+        return Err("pipe security: the process token has no user".into());
+    }
+    let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+    // SAFETY: `buf` is aligned for TOKEN_USER and at least `len` bytes long.
+    let ok =
+        unsafe { GetTokenInformation(token.0, TokenUser, buf.as_mut_ptr().cast(), len, &mut len) };
+    if ok == 0 {
+        return Err(format!(
+            "pipe security: read the process token's user: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: GetTokenInformation(TokenUser) filled the buffer with a TOKEN_USER.
+    let user = unsafe { (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let mut text = std::ptr::null_mut();
+    // SAFETY: `user` is a valid SID in `buf`, and `text` is writable pointer storage.
+    let ok = unsafe { ConvertSidToStringSidW(user, &mut text) };
+    if ok == 0 {
+        return Err(format!(
+            "pipe security: format the user's SID: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `text` is NUL-terminated and valid until the LocalFree below.
+    let len = unsafe {
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        len
+    };
+    // SAFETY: `len` was measured inside the NUL-terminated string.
+    let user = unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(text, len)) };
+    // SAFETY: allocated by ConvertSidToStringSidW.
+    unsafe { windows_sys::Win32::Foundation::LocalFree(text.cast()) };
+    Ok(format!("O:{user}D:P(A;;GA;;;{user})(A;;GA;;;SY)"))
+}
+
+/// Security attributes for each pipe instance, made from `pipe_sddl`.
 struct PipeSecurity {
     attrs: windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
 }
@@ -29,7 +96,7 @@ struct PipeSecurity {
 impl PipeSecurity {
     fn new() -> Result<PipeSecurity, String> {
         use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-        let sddl: Vec<u16> = PIPE_SDDL.encode_utf16().chain([0]).collect();
+        let sddl: Vec<u16> = pipe_sddl()?.encode_utf16().chain([0]).collect();
         let mut sd = std::ptr::null_mut();
         // SAFETY: a NUL-terminated string and an out pointer; the descriptor is ours to
         // LocalFree, which Drop does.
@@ -194,4 +261,20 @@ async fn run(session: Arc<Session>, pipe: String, stdio: bool) -> Result<(), Str
         let _ = tokio::time::timeout(Duration::from_secs(5), w).await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    // The integration test cannot tell an explicit owner from the non-elevated default,
+    // so lock the elevated-owner defense in here.
+    #[test]
+    fn pipe_sddl_owns_the_pipe_as_the_allowed_user() {
+        let sddl = super::pipe_sddl().unwrap();
+        let (owner, aces) = sddl.split_once("D:P").expect("a protected DACL");
+        let user = owner.strip_prefix("O:").expect("an explicit owner");
+        assert!(user.starts_with("S-"), "owner is a SID: {sddl}");
+        assert!(aces.contains(&format!("(A;;GA;;;{user})")), "{sddl}");
+        assert!(aces.contains("(A;;GA;;;SY)"), "{sddl}");
+        assert!(!aces.contains(";;;OW)"), "{sddl}");
+    }
 }
