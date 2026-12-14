@@ -218,6 +218,7 @@ impl Twin<'_> {
 pub const TWIN_WIDTH: u32 = 1440;
 pub const TWIN_HEIGHT: u32 = 900;
 pub const TWIN_SCALE: f32 = 2.0;
+pub(crate) const STAGE_MSAA: u32 = 4;
 
 /// What a render its caller stopped fails with.
 pub const STOPPED: &str = "the render was stopped";
@@ -338,12 +339,45 @@ pub fn render_film<'t>(
     twin: impl FnOnce() -> Result<Twin<'t>, String>,
     hooks: RenderHooks,
 ) -> Result<Rendered, String> {
+    render_film_inner(film, args, None, twin, hooks)
+}
+
+/// Render on an existing stage, whose size and options must match `args`.
+pub(crate) fn render_film_with_stage<'t>(
+    film: &Film,
+    args: &RenderArgs,
+    stage: &mut Stage,
+    twin: impl FnOnce() -> Result<Twin<'t>, String>,
+    hooks: RenderHooks,
+) -> Result<Rendered, String> {
+    render_film_inner(film, args, Some(stage), twin, hooks)
+}
+
+fn render_film_inner<'t>(
+    film: &Film,
+    args: &RenderArgs,
+    stage: Option<&mut Stage>,
+    twin: impl FnOnce() -> Result<Twin<'t>, String>,
+    hooks: RenderHooks,
+) -> Result<Rendered, String> {
     let RenderHooks { frame: on_frame, note } = hooks;
     let params = film.resolve_params(&args.params).map_err(|e| e.to_string())?;
     let (width, height) = args.size;
-    let mut stage = Stage::new(width, height, Options { taps: args.taps, msaa: 4, warp: args.warp }).map_err(|e| e.to_string())?;
+    let mut owned = None;
+    let stage = match stage {
+        Some(stage) => stage,
+        None => owned.insert(
+            Stage::new(width, height, Options { taps: args.taps, msaa: STAGE_MSAA, warp: args.warp })
+                .map_err(|e| e.to_string())?,
+        ),
+    };
 
     let mut twin = twin()?;
+    // A reused stage may still hold another render's twin. A present twin is rewritten
+    // before the first frame; none must mean the placeholder, not that twin.
+    if matches!(twin, Twin::None) {
+        stage.clear_twin();
+    }
 
     let (first, frames) = if let Some(at) = args.at {
         if at < 0.0 { return Err("--at must not be negative".into()); }
@@ -434,7 +468,7 @@ pub fn render_film<'t>(
         let mut encoder = Encoder { child, out: args.out.clone(), finished: false };
         let mut stdin = encoder.child.stdin.take().ok_or("ffmpeg stdin")?;
         for index in 0..frames {
-            let pixels = render_one(&mut stage, &mut twin, first + index)?;
+            let pixels = render_one(&mut *stage, &mut twin, first + index)?;
             let write_start = Instant::now();
             stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
             profile.write += write_start.elapsed();
@@ -455,7 +489,7 @@ pub fn render_film<'t>(
         let mut frames_written = Scratch::default();
         if !single_png { std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?; }
         for index in 0..frames {
-            let pixels = render_one(&mut stage, &mut twin, first + index)?;
+            let pixels = render_one(&mut *stage, &mut twin, first + index)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
             let write_start = Instant::now();
             write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
