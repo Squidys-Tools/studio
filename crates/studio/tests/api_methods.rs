@@ -98,6 +98,49 @@ fn mtime(path: &Path) -> std::time::SystemTime {
     std::fs::metadata(path).unwrap().modified().unwrap()
 }
 
+/// Give an asset a distinctly newer mtime, so a stat hot path cannot miss the edit
+/// because two writes landed in one filesystem timestamp tick.
+fn stamp_newer(path: &Path, newer_by_secs: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() + Duration::from_secs(newer_by_secs))
+        .unwrap();
+}
+
+fn write_stamped(path: &Path, bytes: &[u8], newer_by_secs: u64) {
+    std::fs::write(path, bytes).unwrap();
+    stamp_newer(path, newer_by_secs);
+}
+
+fn write_png(path: &Path, rgba: [u8; 4], newer_by_secs: u64) {
+    image::RgbaImage::from_pixel(10, 10, image::Rgba(rgba))
+        .save(path)
+        .unwrap();
+    stamp_newer(path, newer_by_secs);
+}
+
+fn write_asset_copy(dir: &Path) {
+    let html = r#"<!doctype html>
+<html><head><link rel="stylesheet" href="asset.css"></head>
+<body><div id="swatch"></div><img id="pic" src="asset.png"></body></html>
+"#;
+    let css = br#"html, body { margin: 0; width: 80px; height: 60px; background: white; }
+#swatch { position: absolute; left: 0; top: 0; width: 10px; height: 10px; background: rgb(200,0,0); }
+#pic { position: absolute; left: 20px; top: 0; width: 10px; height: 10px; }
+"#;
+    write_stamped(&dir.join("copies/asset.html"), html.as_bytes(), 1);
+    write_stamped(&dir.join("copies/asset.css"), css, 1);
+    write_png(&dir.join("copies/asset.png"), [0, 0, 220, 255], 1);
+}
+
+fn asset_frame_params(t: f64) -> Value {
+    json!({"copy": "copies/asset.html", "film": "films/animated.film.json", "t": t,
+           "width": 80, "height": 60, "scale": 1})
+}
+
+fn pixel(path: &Path, x: u32, y: u32) -> [u8; 4] {
+    pixels(path).get_pixel(x, y).0
+}
+
 /// Wait for the job to end: the job's last event.
 fn job_end(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, job: u64) -> Value {
     loop {
@@ -120,6 +163,98 @@ fn start_and_cancel(s: &Arc<Session>, method: &str, params: Value) -> (String, V
 }
 
 // ---------------------------------------------------------------- copy.frame
+
+#[test]
+fn copy_frame_tracks_stylesheet_and_image_changes() {
+    let t = root("copy-assets");
+    let dir = t.0.as_path();
+    write_asset_copy(dir);
+    let s = session(dir);
+    let params = json!({"copy": "copies/asset.html", "width": 80, "height": 60, "scale": 1});
+
+    let first = ok(&s, "copy.frame", params.clone());
+    assert_eq!(first["reused"], false, "{first}");
+    let first_path = dir.join(first["path"].as_str().unwrap());
+    assert_eq!(pixel(&first_path, 5, 5), [200, 0, 0, 255]);
+    assert_eq!(pixel(&first_path, 25, 5), [0, 0, 220, 255]);
+    assert_eq!(ok(&s, "copy.frame", params.clone())["reused"], true);
+
+    // The dependency list is cache metadata too: a fresh session still reuses the frame.
+    let fresh_session = session(dir);
+    assert_eq!(ok(&fresh_session, "copy.frame", params.clone())["reused"], true);
+
+    let css = std::fs::read_to_string(dir.join("copies/asset.css"))
+        .unwrap()
+        .replace("rgb(200,0,0)", "rgb(0,160,0)");
+    write_stamped(&dir.join("copies/asset.css"), css.as_bytes(), 10);
+    let css_changed = ok(&s, "copy.frame", params.clone());
+    assert_eq!(css_changed["reused"], false, "{css_changed}");
+    assert_ne!(css_changed["path"], first["path"]);
+    let css_path = dir.join(css_changed["path"].as_str().unwrap());
+    assert_eq!(pixel(&css_path, 5, 5), [0, 160, 0, 255]);
+    assert_eq!(pixel(&css_path, 25, 5), [0, 0, 220, 255]);
+    assert_eq!(ok(&s, "copy.frame", params.clone())["reused"], true);
+
+    write_png(&dir.join("copies/asset.png"), [220, 180, 0, 255], 20);
+    let image_changed = ok(&s, "copy.frame", params);
+    assert_eq!(image_changed["reused"], false, "{image_changed}");
+    assert_ne!(image_changed["path"], css_changed["path"]);
+    let image_path = dir.join(image_changed["path"].as_str().unwrap());
+    assert_eq!(pixel(&image_path, 5, 5), [0, 160, 0, 255]);
+    assert_eq!(pixel(&image_path, 25, 5), [220, 180, 0, 255]);
+}
+
+#[test]
+fn stage_frame_tracks_twin_asset_changes() {
+    let t = root("stage-assets");
+    let dir = t.0.as_path();
+    write_asset_copy(dir);
+    let s = session(dir);
+    let params = json!({"film": "films/animated.film.json", "t": 0.2, "size": [64, 36],
+                        "twin": "copies/asset.html", "warp": true, "taps": 1});
+
+    let first = ok(&s, "stage.frame", params.clone());
+    assert_eq!(first["reused"], false, "{first}");
+    assert_eq!(ok(&s, "stage.frame", params.clone())["reused"], true);
+
+    let css = std::fs::read_to_string(dir.join("copies/asset.css"))
+        .unwrap()
+        .replace("rgb(200,0,0)", "rgb(0,160,0)");
+    write_stamped(&dir.join("copies/asset.css"), css.as_bytes(), 10);
+    let changed = ok(&s, "stage.frame", params);
+    assert_eq!(changed["reused"], false, "{changed}");
+    assert_ne!(changed["path"], first["path"]);
+    assert!(
+        pixels(&dir.join(changed["path"].as_str().unwrap()))
+            != pixels(&dir.join(first["path"].as_str().unwrap()))
+    );
+}
+
+#[test]
+fn copy_frame_reloads_a_cached_player_when_an_asset_changes() {
+    let t = root("player-assets");
+    let dir = t.0.as_path();
+    write_asset_copy(dir);
+    let s = session(dir);
+    let players = s.extra::<Players>();
+
+    let first = ok(&s, "copy.frame", asset_frame_params(0.2));
+    assert_eq!(first["reused"], false, "{first}");
+    assert_eq!(players.loads(), 1);
+    assert_eq!(pixel(&dir.join(first["path"].as_str().unwrap()), 5, 5), [200, 0, 0, 255]);
+
+    let css = std::fs::read_to_string(dir.join("copies/asset.css"))
+        .unwrap()
+        .replace("rgb(200,0,0)", "rgb(0,160,0)");
+    write_stamped(&dir.join("copies/asset.css"), css.as_bytes(), 10);
+
+    // Another film time cannot reuse the first frame file; a second load is the cached
+    // player noticing the changed stylesheet.
+    let changed = ok(&s, "copy.frame", asset_frame_params(1.5));
+    assert_eq!(changed["reused"], false, "{changed}");
+    assert_eq!(players.loads(), 2);
+    assert_eq!(pixel(&dir.join(changed["path"].as_str().unwrap()), 5, 5), [0, 160, 0, 255]);
+}
 
 #[test]
 fn copy_frame_is_the_cli_frame_reused_and_never_stale() {
