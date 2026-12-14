@@ -376,6 +376,33 @@ fn stage_frame_drops_a_failed_stage() {
 }
 
 #[test]
+fn stage_frame_drops_a_panicked_stage() {
+    let t = root("stage-cache-panic");
+    let dir = t.0.as_path();
+    let s = session(dir);
+    let stages = s.extra::<Stages>();
+    let valid = json!({"film": "films/copy-play.film.json", "t": 1.5, "size": [160, 90],
+        "warp": true, "taps": 8});
+    let first = ok(&s, "stage.frame", valid.clone());
+    assert_eq!(stages.creations(), 1);
+
+    // Make the output's partial path a directory. `write_png` panics on it after rendering,
+    // which must drop the stage rather than reuse whatever state the render left behind.
+    let path = first["path"].as_str().unwrap();
+    std::fs::remove_file(dir.join(path)).unwrap();
+    let partial = path.replace(".png", ".partial.png");
+    std::fs::create_dir(dir.join(&partial)).unwrap();
+    let e = fails(&s, "stage.frame", valid.clone());
+    assert!(e.message.contains("create png"), "{e:?}");
+    assert_eq!(stages.creations(), 1);
+
+    std::fs::remove_dir(dir.join(&partial)).unwrap();
+    let rebuilt = ok(&s, "stage.frame", valid);
+    assert_eq!(rebuilt["reused"], false);
+    assert_eq!(stages.creations(), 2);
+}
+
+#[test]
 fn stage_frame_cache_is_bounded_and_keyed_by_stage_options() {
     let t = root("stage-cache-bound");
     let dir = t.0.as_path();
