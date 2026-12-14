@@ -1,6 +1,6 @@
 //! `copy.frame` and `stage.frame`: one frame as a PNG under `.scratch/api/` in the root,
 //! named by a hash of everything that made it, so asking again reuses the file. Copy
-//! players stay loaded in the session, so scrubbing a copy pays for loading it once.
+//! players and stages stay loaded in the session, so scrubbing pays for their setup once.
 
 use crate::copy::CopyRender;
 use crate::play::CopyPlayer;
@@ -134,12 +134,12 @@ pub struct Players {
 
 const PLAYERS: usize = 4;
 
-fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+fn panic_text(panic: &(dyn std::any::Any + Send), what: &str) -> String {
     panic
         .downcast_ref::<String>()
         .cloned()
         .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-        .unwrap_or_else(|| "the copy player panicked".into())
+        .unwrap_or_else(|| format!("the {what} panicked"))
 }
 
 impl Players {
@@ -206,7 +206,7 @@ impl Players {
             let out = out.unwrap_or_else(|panic| {
                 // A player that panicked mid-frame is in no known state; load it again.
                 *slot = None;
-                Err(Failure::new(panic_text(panic.as_ref())))
+                Err(Failure::new(panic_text(panic.as_ref(), "copy player")))
             });
             let _ = done.send(out);
         });
@@ -224,6 +224,89 @@ fn play_at(film: &film::Film, t: f64, p: &mut Player) -> Result<CopyRender, Fail
     let frame = film::state_at(film, t, &params, &p.anchors).map_err(|e| e.to_string())?;
     let script = film::script_at(film, t, &params, &p.anchors).map_err(|e| e.to_string())?;
     Ok(p.player.frame_layers(&frame, &script))
+}
+
+// ---------------------------------------------------------------- stages
+
+/// Everything `Stage::new` takes, as one cached stage renders with it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StageKey {
+    width: u32,
+    height: u32,
+    taps: usize,
+    msaa: u32,
+    warp: bool,
+}
+
+#[derive(Default)]
+struct StageSlot {
+    stage: Option<stage::Stage>,
+}
+
+/// The session's stages, by (width, height, taps, msaa, warp). A D3D11 device may move
+/// between threads, but its immediate context is not thread-safe, so every stage has a
+/// mutex: one caller at a time, on whatever thread that caller is. Each stage holds a
+/// device, shaders and render targets, so only the last `STAGES` used are kept.
+#[derive(Default)]
+pub struct Stages {
+    slots: Mutex<VecDeque<(StageKey, Arc<Mutex<StageSlot>>)>>,
+    creations: AtomicU64,
+}
+
+const STAGES: usize = 2;
+
+impl Stages {
+    /// How many times a stage was made, for tests to tell a cached one from a new one.
+    pub fn creations(&self) -> u64 {
+        self.creations.load(Ordering::SeqCst)
+    }
+
+    /// Run `f` on the stage for these options, making it first if there is none. An error
+    /// or panic drops it: render errors do not say which stage call failed, so it may be
+    /// mid-pass and the next call makes a new one.
+    pub(crate) fn with<T>(
+        &self,
+        (width, height, taps, msaa, warp): (u32, u32, usize, u32, bool),
+        f: impl FnOnce(&mut stage::Stage) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let key = StageKey { width, height, taps, msaa, warp };
+        let (slot, evicted) = {
+            let mut slots = self.slots.lock().unwrap();
+            let slot = match slots.iter().position(|(k, _)| *k == key) {
+                Some(i) => slots.remove(i).unwrap().1,
+                None => Arc::new(Mutex::new(StageSlot::default())),
+            };
+            slots.push_back((key, slot.clone()));
+            let mut evicted = Vec::new();
+            while slots.len() > STAGES {
+                if let Some((_, slot)) = slots.pop_front() {
+                    evicted.push(slot);
+                }
+            }
+            (slot, evicted)
+        };
+        drop(evicted);
+
+        let mut slot = slot.lock().unwrap();
+        let out = catch_unwind(AssertUnwindSafe(|| -> Result<T, Failure> {
+            if slot.stage.is_none() {
+                slot.stage = Some(
+                    stage::Stage::new(width, height, stage::Options { taps, msaa, warp })
+                        .map_err(|e| Failure::new(e.to_string()))?,
+                );
+                self.creations.fetch_add(1, Ordering::SeqCst);
+            }
+            f(slot.stage.as_mut().unwrap())
+        }));
+        let out = match out {
+            Ok(out) => out,
+            Err(panic) => Err(Failure::new(panic_text(panic.as_ref(), "stage"))),
+        };
+        if out.is_err() {
+            slot.stage = None;
+        }
+        out
+    }
 }
 
 // ---------------------------------------------------------------- copy.frame
@@ -468,24 +551,40 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
         pass,
         params: p.params.clone(),
     };
+    let stage_key = (width, height, taps, render::STAGE_MSAA, p.warp);
+    let stages = session.extra::<Stages>();
     match &twin {
         None => {
-            RenderHooks::quiet(|hooks| render::render_film(film(&loaded), &args, || Ok(Twin::None), hooks))?;
+            stages.with(stage_key, |stage| {
+                RenderHooks::quiet(|hooks| {
+                    render::render_film_with_stage(film(&loaded), &args, stage, || Ok(Twin::None), hooks)
+                })?;
+                Ok(())
+            })?;
         }
         Some((path, _)) if render::is_png(path) => {
             let still = render::load_still(path)?;
-            RenderHooks::quiet(|hooks| {
-                render::render_film(film(&loaded), &args, move || Ok(Twin::Still(still)), hooks)
+            stages.with(stage_key, move |stage| {
+                RenderHooks::quiet(|hooks| {
+                    render::render_film_with_stage(film(&loaded), &args, stage, move || {
+                        Ok(Twin::Still(still))
+                    }, hooks)
+                })?;
+                Ok(())
             })?;
         }
         Some((path, html)) => {
             let players = session.extra::<Players>();
             players.with(path, html, (TWIN_WIDTH, TWIN_HEIGHT, TWIN_SCALE), move |p| {
                 let twin = Twin::Copy { player: &mut p.player, anchors: Some(p.anchors.clone()) };
-                RenderHooks::quiet(|hooks| {
-                    render::render_film(film(&loaded), &args, move || Ok(twin), hooks)
-                })?;
-                Ok(())
+                stages.with(stage_key, move |stage| {
+                    RenderHooks::quiet(|hooks| {
+                        render::render_film_with_stage(film(&loaded), &args, stage, move || {
+                            Ok(twin)
+                        }, hooks)
+                    })?;
+                    Ok(())
+                })
             })?;
         }
     }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
-use studio::methods::frames::Players;
+use studio::methods::frames::{Players, Stages};
 
 const STUDIO: &str = env!("CARGO_BIN_EXE_studio");
 
@@ -92,6 +92,18 @@ fn pixels(path: &Path) -> image::RgbaImage {
     image::open(path)
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
         .to_rgba8()
+}
+
+fn same_bytes(a: &Path, b: &Path) {
+    let (a_bytes, b_bytes) = (std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+    assert!(
+        a_bytes == b_bytes,
+        "{} and {} differ ({} and {} bytes)",
+        a.display(),
+        b.display(),
+        a_bytes.len(),
+        b_bytes.len()
+    );
 }
 
 fn mtime(path: &Path) -> std::time::SystemTime {
@@ -260,6 +272,160 @@ fn stage_frame_is_the_render_frame_and_is_reused() {
         .filter(|n| n.contains("partial"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn stage_frame_reuses_a_stage_without_leaking_frames_titles_or_twins() {
+    let t = root("stage-cache");
+    let dir = t.0.as_path();
+    let s = session(dir);
+    let stages = s.extra::<Stages>();
+    let params = |film: &str, t: f64, twin: Option<&str>| {
+        let mut p = json!({"film": film, "t": t, "size": [160, 90], "warp": true, "taps": 8});
+        if let Some(twin) = twin {
+            p.as_object_mut().unwrap().insert("twin".into(), json!(twin));
+        }
+        p
+    };
+
+    // t=A, t=B, then t=A again with its cached PNG deleted: all one stage.
+    let a = params("films/copy-play.film.json", 1.5, Some("copies/play.html"));
+    let first = ok(&s, "stage.frame", a.clone());
+    assert_eq!(stages.creations(), 1);
+    let b = ok(&s, "stage.frame", params("films/copy-play.film.json", 2.0, Some("copies/play.html")));
+    assert_eq!(b["reused"], false);
+    assert_eq!(stages.creations(), 1);
+    std::fs::remove_file(dir.join(first["path"].as_str().unwrap())).unwrap();
+    let again = ok(&s, "stage.frame", a);
+    assert_eq!(again["reused"], false);
+    assert_eq!(stages.creations(), 1);
+    cli(
+        dir,
+        &["render", "films/copy-play.film.json", "cli-a.png", "--size", "160x90", "--warp",
+          "--taps", "8", "--at", "1.5", "--twin", "copies/play.html"],
+    );
+    same_bytes(&dir.join(again["path"].as_str().unwrap()), &dir.join("cli-a.png"));
+
+    // Another film, with titles and no twin, through the same stage. That the window shows
+    // dead glass rather than the earlier twin proves the twin was reset.
+    let titled = ok(&s, "stage.frame", params("films/inkling.film.json", 27.0, None));
+    assert_eq!(titled["reused"], false);
+    assert_eq!(stages.creations(), 1);
+    cli(
+        dir,
+        &["render", "films/inkling.film.json", "cli-titled.png", "--size", "160x90",
+          "--warp", "--taps", "8", "--at", "27"],
+    );
+    same_bytes(&dir.join(titled["path"].as_str().unwrap()), &dir.join("cli-titled.png"));
+
+    // A film with no titles through the same stage: the titled frame's overlay is gone.
+    let plain = ok(&s, "stage.frame", params("films/copy-play.film.json", 0.75, None));
+    assert_eq!(stages.creations(), 1);
+    cli(
+        dir,
+        &["render", "films/copy-play.film.json", "cli-plain.png", "--size", "160x90", "--warp",
+          "--taps", "8", "--at", "0.75"],
+    );
+    same_bytes(&dir.join(plain["path"].as_str().unwrap()), &dir.join("cli-plain.png"));
+
+    // A different twin through the same stage.
+    let html = std::fs::read_to_string(dir.join("copies/play.html")).unwrap();
+    std::fs::write(
+        dir.join("copies/other.html"),
+        html.replacen("background: white", "background: rgb(255,240,120)", 1),
+    )
+    .unwrap();
+    let other = ok(
+        &s,
+        "stage.frame",
+        params("films/copy-play.film.json", 1.5, Some("copies/other.html")),
+    );
+    assert_eq!(stages.creations(), 1);
+    cli(
+        dir,
+        &["render", "films/copy-play.film.json", "cli-other.png", "--size", "160x90", "--warp",
+          "--taps", "8", "--at", "1.5", "--twin", "copies/other.html"],
+    );
+    same_bytes(&dir.join(other["path"].as_str().unwrap()), &dir.join("cli-other.png"));
+}
+
+#[test]
+fn stage_frame_drops_a_failed_stage() {
+    let t = root("stage-cache-failure");
+    let dir = t.0.as_path();
+    let s = session(dir);
+    let stages = s.extra::<Stages>();
+    let valid = json!({"film": "films/copy-play.film.json", "t": 1.5, "size": [160, 90],
+        "twin": "copies/play.html", "warp": true, "taps": 8});
+    let first = ok(&s, "stage.frame", valid.clone());
+    assert_eq!(stages.creations(), 1);
+
+    // A still twin at the wrong size fails after the cached stage has started rendering.
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 0]))
+        .save(dir.join("copies/bad.png"))
+        .unwrap();
+    let e = fails(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1.5,
+        "size": [160, 90], "twin": "copies/bad.png", "warp": true, "taps": 8}));
+    assert!(e.message.contains("the twin texture must be 2880×1800"), "{e:?}");
+    assert_eq!(stages.creations(), 1);
+
+    std::fs::remove_file(dir.join(first["path"].as_str().unwrap())).unwrap();
+    let rebuilt = ok(&s, "stage.frame", valid);
+    assert_eq!(rebuilt["reused"], false);
+    assert_eq!(stages.creations(), 2);
+}
+
+#[test]
+fn stage_frame_drops_a_panicked_stage() {
+    let t = root("stage-cache-panic");
+    let dir = t.0.as_path();
+    let s = session(dir);
+    let stages = s.extra::<Stages>();
+    let valid = json!({"film": "films/copy-play.film.json", "t": 1.5, "size": [160, 90],
+        "warp": true, "taps": 8});
+    let first = ok(&s, "stage.frame", valid.clone());
+    assert_eq!(stages.creations(), 1);
+
+    // Make the output's partial path a directory. `write_png` panics on it after rendering,
+    // which must drop the stage rather than reuse whatever state the render left behind.
+    let path = first["path"].as_str().unwrap();
+    std::fs::remove_file(dir.join(path)).unwrap();
+    let partial = path.replace(".png", ".partial.png");
+    std::fs::create_dir(dir.join(&partial)).unwrap();
+    let e = fails(&s, "stage.frame", valid.clone());
+    assert!(e.message.contains("create png"), "{e:?}");
+    assert_eq!(stages.creations(), 1);
+
+    std::fs::remove_dir(dir.join(&partial)).unwrap();
+    let rebuilt = ok(&s, "stage.frame", valid);
+    assert_eq!(rebuilt["reused"], false);
+    assert_eq!(stages.creations(), 2);
+}
+
+#[test]
+fn stage_frame_cache_is_bounded_and_keyed_by_stage_options() {
+    let t = root("stage-cache-bound");
+    let dir = t.0.as_path();
+    let s = session(dir);
+    let stages = s.extra::<Stages>();
+    let frame = |taps: u32, t: f64| {
+        json!({"film": "films/copy-play.film.json", "t": t, "size": [16, 9],
+            "warp": true, "taps": taps})
+    };
+
+    // Three different sets of stage options exceed the two-stage bound, evicting taps 1.
+    assert_eq!(ok(&s, "stage.frame", frame(1, 0.0))["reused"], false);
+    assert_eq!(stages.creations(), 1);
+    assert_eq!(ok(&s, "stage.frame", frame(2, 0.0))["reused"], false);
+    assert_eq!(stages.creations(), 2);
+    assert_eq!(ok(&s, "stage.frame", frame(3, 0.0))["reused"], false);
+    assert_eq!(stages.creations(), 3);
+
+    // A new output file for taps 2 reuses its stage; taps 1 was evicted and is rebuilt.
+    assert_eq!(ok(&s, "stage.frame", frame(2, 0.1))["reused"], false);
+    assert_eq!(stages.creations(), 3);
+    assert_eq!(ok(&s, "stage.frame", frame(1, 0.1))["reused"], false);
+    assert_eq!(stages.creations(), 4);
 }
 
 // ---------------------------------------------------------------- jobs
