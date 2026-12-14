@@ -111,11 +111,15 @@ fn write_stamped(path: &Path, bytes: &[u8], newer_by_secs: u64) {
     stamp_newer(path, newer_by_secs);
 }
 
-fn write_png(path: &Path, rgba: [u8; 4], newer_by_secs: u64) {
-    image::RgbaImage::from_pixel(10, 10, image::Rgba(rgba))
+fn write_png_size(path: &Path, rgba: [u8; 4], width: u32, height: u32, newer_by_secs: u64) {
+    image::RgbaImage::from_pixel(width, height, image::Rgba(rgba))
         .save(path)
         .unwrap();
     stamp_newer(path, newer_by_secs);
+}
+
+fn write_png(path: &Path, rgba: [u8; 4], newer_by_secs: u64) {
+    write_png_size(path, rgba, 10, 10, newer_by_secs);
 }
 
 fn write_asset_copy(dir: &Path) {
@@ -123,12 +127,16 @@ fn write_asset_copy(dir: &Path) {
 <html><head><link rel="stylesheet" href="asset.css"></head>
 <body><div id="swatch"></div><img id="pic" src="asset.png"></body></html>
 "#;
-    let css = br#"html, body { margin: 0; width: 80px; height: 60px; background: white; }
-#swatch { position: absolute; left: 0; top: 0; width: 10px; height: 10px; background: rgb(200,0,0); }
+    let css = br#"@import "imported.css";
+html, body { margin: 0; width: 80px; height: 60px; background: white; }
+#swatch { position: absolute; left: 0; top: 0; width: 10px; height: 10px; }
 #pic { position: absolute; left: 20px; top: 0; width: 10px; height: 10px; }
+"#;
+    let imported = br#"#swatch { background: rgb(200,0,0); }
 "#;
     write_stamped(&dir.join("copies/asset.html"), html.as_bytes(), 1);
     write_stamped(&dir.join("copies/asset.css"), css, 1);
+    write_stamped(&dir.join("copies/imported.css"), imported, 1);
     write_png(&dir.join("copies/asset.png"), [0, 0, 220, 255], 1);
 }
 
@@ -183,10 +191,10 @@ fn copy_frame_tracks_stylesheet_and_image_changes() {
     let fresh_session = session(dir);
     assert_eq!(ok(&fresh_session, "copy.frame", params.clone())["reused"], true);
 
-    let css = std::fs::read_to_string(dir.join("copies/asset.css"))
+    let css = std::fs::read_to_string(dir.join("copies/imported.css"))
         .unwrap()
         .replace("rgb(200,0,0)", "rgb(0,160,0)");
-    write_stamped(&dir.join("copies/asset.css"), css.as_bytes(), 10);
+    write_stamped(&dir.join("copies/imported.css"), css.as_bytes(), 10);
     let css_changed = ok(&s, "copy.frame", params.clone());
     assert_eq!(css_changed["reused"], false, "{css_changed}");
     assert_ne!(css_changed["path"], first["path"]);
@@ -217,11 +225,33 @@ fn stage_frame_tracks_twin_asset_changes() {
     assert_eq!(first["reused"], false, "{first}");
     assert_eq!(ok(&s, "stage.frame", params.clone())["reused"], true);
 
-    let css = std::fs::read_to_string(dir.join("copies/asset.css"))
+    let css = std::fs::read_to_string(dir.join("copies/imported.css"))
         .unwrap()
         .replace("rgb(200,0,0)", "rgb(0,160,0)");
-    write_stamped(&dir.join("copies/asset.css"), css.as_bytes(), 10);
+    write_stamped(&dir.join("copies/imported.css"), css.as_bytes(), 10);
     let changed = ok(&s, "stage.frame", params);
+    assert_eq!(changed["reused"], false, "{changed}");
+    assert_ne!(changed["path"], first["path"]);
+    assert!(
+        pixels(&dir.join(changed["path"].as_str().unwrap()))
+            != pixels(&dir.join(first["path"].as_str().unwrap()))
+    );
+}
+
+#[test]
+fn copy_frame_tracks_sprite_sheet_changes() {
+    let t = root("sprite-assets");
+    let dir = t.0.as_path();
+    let s = session(dir);
+    let params = json!({"copy": "copies/animated.html", "film": "films/animated.film.json", "t": 0.2,
+                        "width": 200, "height": 100, "scale": 1});
+
+    let first = ok(&s, "copy.frame", params.clone());
+    assert_eq!(first["reused"], false, "{first}");
+    assert_eq!(ok(&s, "copy.frame", params.clone())["reused"], true);
+
+    write_png_size(&dir.join("copies/assets/animated-dot.png"), [220, 180, 0, 255], 80, 20, 10);
+    let changed = ok(&s, "copy.frame", params);
     assert_eq!(changed["reused"], false, "{changed}");
     assert_ne!(changed["path"], first["path"]);
     assert!(
@@ -243,10 +273,10 @@ fn copy_frame_reloads_a_cached_player_when_an_asset_changes() {
     assert_eq!(players.loads(), 1);
     assert_eq!(pixel(&dir.join(first["path"].as_str().unwrap()), 5, 5), [200, 0, 0, 255]);
 
-    let css = std::fs::read_to_string(dir.join("copies/asset.css"))
+    let css = std::fs::read_to_string(dir.join("copies/imported.css"))
         .unwrap()
         .replace("rgb(200,0,0)", "rgb(0,160,0)");
-    write_stamped(&dir.join("copies/asset.css"), css.as_bytes(), 10);
+    write_stamped(&dir.join("copies/imported.css"), css.as_bytes(), 10);
 
     // Another film time cannot reuse the first frame file; a second load is the cached
     // player noticing the changed stylesheet.

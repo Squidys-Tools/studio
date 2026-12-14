@@ -7,14 +7,14 @@
 use blitz_dom::{local_name, ns, qual_name, LocalName, NodeId, QualName, ScrollBehavior};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::copy::{
     measure_anchor_boxes, record_document_color, render_document_color, render_document_copy, CopyRender,
 };
-use crate::raster::{load_document, Raster};
+use crate::raster::{AssetLog, Raster, load_document};
 
 /// Length of the visual press after a click fires: a visible pressed beat, not a
 /// physical input model.
@@ -225,7 +225,7 @@ fn premultiply(rgba: &mut [u8]) {
 /// Declarative per-anchor sprite sheets ("Animated elements" in docs/copy-format.md).
 /// Playback swaps the cell by twin time and composites it over the cached copy paint, so an
 /// animated element never dirties the DOM paint.
-fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<SpriteSheet> {
+fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument, assets: &AssetLog) -> Vec<SpriteSheet> {
     let mut out = Vec::new();
     for (node, data) in document.tree().iter() {
         let Some(sheet_path) = data.attr(LocalName::from("data-sprite-sheet")) else { continue };
@@ -263,6 +263,7 @@ fn load_sprite_sheets(input: &Path, document: &blitz_html::HtmlDocument) -> Vec<
             [v[0], v[1], v[2], v[3]]
         });
         let path = input.parent().unwrap_or(Path::new(".")).join(sheet_path);
+        assets.insert(std::path::absolute(&path).unwrap_or_else(|_| path.clone()));
         let image = image::open(&path)
             .unwrap_or_else(|e| panic!("read sprite sheet {}: {e}", path.display()))
             .to_rgba8();
@@ -394,6 +395,7 @@ fn composite_sprite(
 /// used by `studio copy` and tests that need anchor/id/text layers.
 pub struct CopyPlayer {
     document: blitz_html::HtmlDocument,
+    assets: Arc<AssetLog>,
     width: u32,
     height: u32,
     scale: f32,
@@ -430,10 +432,11 @@ pub struct CopyPlayer {
 impl CopyPlayer {
     pub fn load(input: &Path, width: u32, height: u32, scale: f32) -> Self {
         let loaded = load_document(input, width, height, scale);
+        let assets = loaded.assets.clone();
         let reads = read_vars(input, &loaded.html);
         let mut document = loaded.document;
         let root = document.root_element().id;
-        let mut sprites = load_sprite_sheets(input, &document);
+        let mut sprites = load_sprite_sheets(input, &document, &assets);
         if !sprites.is_empty() {
             // The anchor stays laid out (and probed) but paints nothing of its own; its
             // children still paint unless they inherit the hidden visibility.
@@ -457,6 +460,7 @@ impl CopyPlayer {
         };
         Self {
             document,
+            assets,
             width,
             height,
             scale,
@@ -487,6 +491,12 @@ impl CopyPlayer {
             caret_nodes: HashMap::new(),
             scroll_nodes: HashMap::new(),
         }
+    }
+
+    /// Every local file this document has fetched so far, including files playback
+    /// caused it to fetch after the first load.
+    pub(crate) fn asset_files(&self) -> Vec<PathBuf> {
+        self.assets.files()
     }
 
     /// Copy-relative anchor boxes in CSS px. `@name` reads and pointer targeting use
