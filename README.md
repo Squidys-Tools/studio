@@ -91,4 +91,4 @@ Both pass on rerun. They are real flakes in the tests, not in what they test.
 
 ## Branches
 
-`main` is the trunk. The `wave/*`, `wave3/*` and `t3/*` branches are merged worker branches kept for history. `backup/animated-before-split` is a backup of work that landed on `main` in split form; it is superseded but preserved.
+`main` is the trunk. The `wave/*`, `wave3/*` and `t3/*` worker branches from past waves are merged into `main`, so nothing depends on keeping them. `backup/animated-before-split` is a backup of work that landed on `main` in split form; it is superseded but preserved.
