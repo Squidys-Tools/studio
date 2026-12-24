@@ -1,0 +1,44 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # GNU only (see AGENTS.md). The runner's default toolchain is MSVC, so name ours.
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the Rust GNU toolchain
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+
+      - name: Install ffmpeg
+        run: choco install ffmpeg --yes --no-progress
+
+      - name: Show tool versions
+        shell: bash
+        run: |
+          rustc -vV
+          rustc -vV | grep -qx 'host: x86_64-pc-windows-gnu'
+          gcc --version
+          ffmpeg -version
+          ffprobe -version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release --workspace --locked --no-fail-fast
