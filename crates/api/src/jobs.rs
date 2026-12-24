@@ -193,9 +193,13 @@ impl Jobs {
                     }
                 };
                 // The last event goes out before the status changes, so a client that
-                // cancels sees `job.cancelled` before the answer to `jobs.cancel`.
+                // cancels sees `job.cancelled` before the answer to `jobs.cancel`. Both
+                // happen under the lock, so whoever has the event and asks for the
+                // status waits for the new one.
+                let mut p = cx.state.progress.lock().unwrap();
                 cx.session.emit_to(cx.state.owner, &event);
-                cx.state.progress.lock().unwrap().status = status;
+                p.status = status;
+                drop(p);
                 cx.state.ended.notify_all();
             })
             .expect("spawn a job thread");

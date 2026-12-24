@@ -8,7 +8,7 @@ New here: read `README.md` first. It covers the toolchain, how to build, test an
 
 - Windows only. Rust `x86_64-pc-windows-gnu`; never install or select MSVC.
 - `vendor/` holds our Blitz, Stylo and Taffy forks. Edit them in place like our own code; keep each change minimal so it applies to a newer upstream.
-- Run tests with `cargo test --release`. Two tests are flaky and pass on rerun: `crates/api/tests/jobs.rs::a_failing_job_ends_with_job_failed` and the film CLI shift test; see `README.md`.
+- Run tests with `cargo test --release`. The film CLI shift test is flaky and passes on rerun; see `README.md`.
 - When a copy renders wrong, fix the renderer, not the copy. Add a fixture in `fixtures/renderer/` and a case in `crates/studio/tests/renderer.rs` that fails without the fix.
 - Scratch output goes in `.scratch/`, which is ignored. Commit no captured app screenshots, user data or machine paths.
 - Start servers and Electron detached, and stop only the PIDs you started.

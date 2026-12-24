@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATIO
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob, ID3DInclude};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::PCSTR;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::core::{Interface, PCSTR};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -191,6 +192,20 @@ pub struct Stage {
     placeholder: Texture,
     twin: Option<Texture>,
     titles: Texture,
+    adapter: String,
+}
+
+/// The graphics adapter `device` runs on, for the log: its name, PCI ids and memory.
+fn describe_adapter(device: &ID3D11Device) -> windows::core::Result<String> {
+    let desc = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? };
+    let name = String::from_utf16_lossy(&desc.Description);
+    Ok(format!(
+        "{} (vendor {:04x}, device {:04x}, {} MiB dedicated)",
+        name.trim_end_matches('\0'),
+        desc.VendorId,
+        desc.DeviceId,
+        desc.DedicatedVideoMemory / (1024 * 1024),
+    ))
 }
 
 fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
@@ -278,6 +293,11 @@ impl Stage {
         }
         let device = device.ok_or_else(|| StageError("D3D11CreateDevice returned no device".into()))?;
         let context = context.ok_or_else(|| StageError("D3D11CreateDevice returned no context".into()))?;
+        // A failed query only costs the log its name; it must not fail the stage.
+        let adapter = describe_adapter(&device).unwrap_or_else(|e| format!("unknown adapter: {e}"));
+        let driver_name = if options.warp { "WARP" } else { "hardware" };
+        // stderr, because `studio serve --stdio` keeps stdout for the protocol.
+        eprintln!("stage {width}x{height} on {driver_name} adapter: {adapter}");
 
         let mut msaa = options.msaa.max(1);
         while msaa > 1 {
@@ -340,9 +360,15 @@ impl Stage {
             placeholder,
             twin: None,
             titles,
+            adapter,
         };
         stage.upload_taps()?;
         Ok(stage)
+    }
+
+    /// The graphics adapter this stage renders on, as it was logged.
+    pub fn adapter(&self) -> &str {
+        &self.adapter
     }
 
     pub fn set_twin(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<(), StageError> {

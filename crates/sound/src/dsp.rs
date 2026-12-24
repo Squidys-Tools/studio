@@ -198,12 +198,30 @@ pub fn filter_with_curve(
     sample_rate: u32,
     control_frames: usize,
 ) -> Vec<f32> {
+    let total = input.len();
+    let (curve, rate) = (frequency_curve, sample_rate);
+    filter_with_curve_at(input, kind, curve, q, rate, control_frames, 0, total)
+}
+
+/// `filter_with_curve` for a slice that starts `offset` samples into a signal `total`
+/// samples long, which the curve spans. `offset` must be a multiple of `control_frames`.
+#[allow(clippy::too_many_arguments)]
+pub fn filter_with_curve_at(
+    input: &[f32],
+    kind: BiquadKind,
+    frequency_curve: Control<'_>,
+    q: f64,
+    sample_rate: u32,
+    control_frames: usize,
+    offset: usize,
+    total: usize,
+) -> Vec<f32> {
     let mut out = vec![0.0; input.len()];
     let mut state = BiquadState::default();
     let curve_value = |index: usize| match frequency_curve {
         Control::Constant(value) => value,
         Control::Curve(curve) => {
-            curve[((index as f64 / input.len() as f64) * curve.len() as f64)
+            curve[(((offset + index) as f64 / total as f64) * curve.len() as f64)
                 .floor()
                 .min((curve.len() - 1) as f64) as usize] as f64
         }
@@ -247,6 +265,17 @@ pub fn filter_constant(
 /// Multiplies a channel by a control-rate gain curve (or a constant), linearly interpolated
 /// so the 240 Hz control rate can't step.
 pub fn apply_gain_curve(input: &[f32], gain: Control<'_>) -> Vec<f32> {
+    apply_gain_curve_at(input, gain, 0, input.len())
+}
+
+/// `apply_gain_curve` for a slice that starts `offset` samples into a signal `total`
+/// samples long, which the curve spans.
+pub fn apply_gain_curve_at(
+    input: &[f32],
+    gain: Control<'_>,
+    offset: usize,
+    total: usize,
+) -> Vec<f32> {
     let mut out = vec![0.0; input.len()];
     match gain {
         Control::Constant(value) => {
@@ -256,7 +285,7 @@ pub fn apply_gain_curve(input: &[f32], gain: Control<'_>) -> Vec<f32> {
         }
         Control::Curve(curve) => {
             for (i, item) in out.iter_mut().enumerate() {
-                let position = (i as f64 / input.len() as f64) * (curve.len() - 1) as f64;
+                let position = ((offset + i) as f64 / total as f64) * (curve.len() - 1) as f64;
                 let index = position.floor().min((curve.len() - 2) as f64) as usize;
                 let frac = position - index as f64;
                 let g = curve[index] as f64 * (1.0 - frac) + curve[index + 1] as f64 * frac;

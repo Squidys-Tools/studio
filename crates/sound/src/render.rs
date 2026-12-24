@@ -1,5 +1,5 @@
-use crate::beds::{render_pull_stem, render_room_stem, render_swell_stem};
-use crate::cues::{render_cue_stem, render_swell_cues};
+use crate::beds::{render_pull_window, render_room_window, render_swell_window};
+use crate::cues::{render_cue_window, render_swell_cue_window};
 use crate::dsp::{BiquadKind, Channels, SAMPLE_RATE, make_channels, mix_into};
 use crate::impulse::{REVERB_SECONDS, reverb_impulse};
 use crate::mixer::{apply_gain_pan, clip_curve};
@@ -7,10 +7,16 @@ use crate::nodes::{DynamicsCompressor, convolve_normalized, process_biquad, proc
 use crate::params::{VOICED_STEMS, VoicedStem, db_to_gain};
 use film::{Anchors, Film, Problem, cues};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 
 /// Extra seconds rendered after the film's end so the reverb tail and limiter release land.
 pub const TAIL_SECONDS: f64 = REVERB_SECONDS + 0.5;
+
+/// Seconds synthesised before a requested span and then dropped: the reverb's length, so
+/// every echo that reaches the span is there, and time for the filters and compressors
+/// to settle into the state a mix of the whole film would be in.
+pub const PREROLL_SECONDS: f64 = REVERB_SECONDS + 4.5;
 
 pub struct Mix {
     pub sample_rate: u32,
@@ -37,29 +43,33 @@ fn render_stem(
     params: &BTreeMap<String, f64>,
     anchors: &Anchors,
     cue_list: &[film::eval::CueOut],
+    window: Range<usize>,
 ) -> Result<Channels, Problem> {
     match stem {
-        VoicedStem::Ticks | VoicedStem::Keys | VoicedStem::Ink => Ok(render_cue_stem(
+        VoicedStem::Ticks | VoicedStem::Keys | VoicedStem::Ink => Ok(render_cue_window(
             stem,
             cue_list,
             film.duration,
             &film.id,
             SAMPLE_RATE,
+            window,
         )),
-        VoicedStem::Pull => render_pull_stem(film, params, anchors, SAMPLE_RATE),
+        VoicedStem::Pull => render_pull_window(film, params, anchors, SAMPLE_RATE, window),
         VoicedStem::Swell => {
-            let mut bed = render_swell_stem(film, params, anchors, SAMPLE_RATE)?;
-            let hits = render_swell_cues(
+            let mut bed =
+                render_swell_window(film, params, anchors, SAMPLE_RATE, window.clone())?;
+            let hits = render_swell_cue_window(
                 cue_list,
                 film.duration,
                 &film.id,
                 params.get("swellPitch").copied().unwrap_or(55.0),
                 SAMPLE_RATE,
+                window,
             );
             mix_into(&mut bed, &hits, 1.0, 0);
             Ok(bed)
         }
-        VoicedStem::Room => Ok(render_room_stem(film, params, SAMPLE_RATE)),
+        VoicedStem::Room => Ok(render_room_window(film, params, SAMPLE_RATE, window)),
     }
 }
 
@@ -70,9 +80,20 @@ pub fn render_all_stems(
     anchors: &Anchors,
     cue_list: &[film::eval::CueOut],
 ) -> Result<BTreeMap<VoicedStem, Channels>, Problem> {
+    render_window_stems(film, params, anchors, cue_list, 0..usize::MAX)
+}
+
+fn render_window_stems(
+    film: &Film,
+    params: &BTreeMap<String, f64>,
+    anchors: &Anchors,
+    cue_list: &[film::eval::CueOut],
+    window: Range<usize>,
+) -> Result<BTreeMap<VoicedStem, Channels>, Problem> {
     let mut stems = BTreeMap::new();
     for stem in VOICED_STEMS {
-        stems.insert(stem, render_stem(stem, film, params, anchors, cue_list)?);
+        let channels = render_stem(stem, film, params, anchors, cue_list, window.clone())?;
+        stems.insert(stem, channels);
     }
     Ok(stems)
 }
@@ -80,10 +101,9 @@ pub fn render_all_stems(
 /// Every stem post-fader and pan, summed: the dry pre-master signal.
 fn sum_post_fader(
     stems: &BTreeMap<VoicedStem, Channels>,
-    film: &Film,
     params: &BTreeMap<String, f64>,
 ) -> Channels {
-    let frames = (film.duration * SAMPLE_RATE as f64).ceil() as usize;
+    let frames = stems.values().next().map_or(0, |s| s[0].len());
     let mut sum = make_channels(2, frames);
     for stem in VOICED_STEMS {
         let Some(channels) = stems.get(&stem) else {
@@ -103,10 +123,9 @@ fn sum_post_fader(
 /// Every stem's post-fader send contribution, summed: the reverb's input, pre-pan.
 fn reverb_input(
     stems: &BTreeMap<VoicedStem, Channels>,
-    film: &Film,
     params: &BTreeMap<String, f64>,
 ) -> Channels {
-    let frames = (film.duration * SAMPLE_RATE as f64).ceil() as usize;
+    let frames = stems.values().next().map_or(0, |s| s[0].len());
     let mut sum = make_channels(2, frames);
     for stem in VOICED_STEMS {
         let Some(channels) = stems.get(&stem) else {
@@ -123,11 +142,10 @@ fn reverb_input(
 }
 
 /// The convolution return: summed sends through the normalized impulse, then the 5.2 kHz low pass.
-fn render_reverb_stem(input: &Channels, film: &Film, sample_rate: u32) -> Channels {
+fn render_reverb_stem(input: &Channels, frames: usize, sample_rate: u32) -> Channels {
     let impulse = reverb_impulse(sample_rate);
     let impulse_channels: Channels = impulse.to_vec();
     let convolved = convolve_normalized(input, &impulse_channels, sample_rate);
-    let frames = ((film.duration + TAIL_SECONDS) * sample_rate as f64).ceil() as usize;
     convolved
         .iter()
         .map(|channel| {
@@ -171,28 +189,59 @@ pub fn render_film_audio(
     params: &BTreeMap<String, f64>,
     anchors: &Anchors,
 ) -> Result<Mix, Problem> {
-    let cue_list = cues(film, params, anchors)?;
-    let stems = render_all_stems(film, params, anchors, &cue_list)?;
-    let wet_input = reverb_input(&stems, film, params);
-    let wet_convolved = render_reverb_stem(&wet_input, film, SAMPLE_RATE);
+    let end = film.duration + TAIL_SECONDS;
+    render_film_audio_span(film, params, anchors, 0.0, end)
+}
 
-    let dry = sum_post_fader(&stems, film, params);
-    let wet_applied = apply_gain_pan(
+/// The mix from `from` to `to` film seconds, as `render_film_audio` has it there, without
+/// synthesising the film around it. Every channel of the result starts at `from`; stems
+/// stop at the film's end.
+pub fn render_film_audio_span(
+    film: &Film,
+    params: &BTreeMap<String, f64>,
+    anchors: &Anchors,
+    from: f64,
+    to: f64,
+) -> Result<Mix, Problem> {
+    let samples = |t: f64| (t * SAMPLE_RATE as f64).round() as usize;
+    let total = ((film.duration + TAIL_SECONDS) * SAMPLE_RATE as f64).ceil() as usize;
+    let film_end = (film.duration * SAMPLE_RATE as f64).ceil() as usize;
+    let end = samples(to).min(total);
+    let first = samples(from).min(end);
+    // Filter coefficients change every 64 samples and the compressors every 32, counted
+    // from where they start, so start on the grid a whole mix uses.
+    let start = first.saturating_sub(samples(PREROLL_SECONDS)).min(film_end) / 64 * 64;
+
+    let cue_list = cues(film, params, anchors)?;
+    let mut stems = render_window_stems(film, params, anchors, &cue_list, start..end)?;
+    let wet_input = reverb_input(&stems, params);
+    let wet_convolved = render_reverb_stem(&wet_input, end - start, SAMPLE_RATE);
+
+    let dry = sum_post_fader(&stems, params);
+    let mut wet_applied = apply_gain_pan(
         &wet_convolved,
         db_to_gain(params.get("reverbLevel").copied().unwrap_or(-2.5)),
         params.get("reverbPan").copied().unwrap_or(0.0),
-    );
-    let frames = ((film.duration + TAIL_SECONDS) * SAMPLE_RATE as f64).ceil() as usize;
-    let mut pre_master = make_channels(2, frames);
+    )
+    .to_vec();
+    let mut pre_master = make_channels(2, end - start);
     mix_into(&mut pre_master, &dry, 1.0, 0);
-    mix_into(&mut pre_master, &wet_applied.to_vec(), 1.0, 0);
-    let master = render_master_pass(pre_master, params, SAMPLE_RATE);
+    mix_into(&mut pre_master, &wet_applied, 1.0, 0);
+    let mut master = render_master_pass(pre_master, params, SAMPLE_RATE);
+
+    let preroll = first - start;
+    let channels = stems.values_mut().flatten();
+    for channel in channels.chain(&mut master).chain(&mut wet_applied) {
+        channel.drain(..preroll.min(channel.len()));
+    }
+    let right = master.pop().unwrap_or_default();
+    let left = master.pop().unwrap_or_default();
     Ok(Mix {
         sample_rate: SAMPLE_RATE,
-        left: master[0].clone(),
-        right: master[1].clone(),
+        left,
+        right,
         stems,
-        reverb: wet_applied.to_vec(),
+        reverb: wet_applied,
     })
 }
 

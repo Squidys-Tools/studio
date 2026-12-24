@@ -2,7 +2,9 @@
 
 The sound core (`crates/sound`) turns a film, resolved params and anchors into deterministic stereo audio at 48 kHz: six pre-fader stems, a convolution reverb return, and a mastered stereo print. It is pure: the same input gives bit-identical samples, with no browser, audio device or wall-clock input.
 
-`render_film_audio(film, params, anchors)` returns a `Mix { sample_rate, left, right, stems, reverb }`; `write_wav(path, &mix)` writes the print as 24-bit PCM. `studio sound <film.json> <out.wav> [--stems <dir>]` renders it and prints duration, integrated loudness and true peak. Sound params use the defaults in `params.rs` underneath film params and overrides, so film files do not need to carry the mixer keys.
+`render_film_audio(film, params, anchors)` returns a `Mix { sample_rate, left, right, stems, reverb }`; `write_wav(path, &mix)` writes the print as 24-bit PCM. `render_film_audio_span(film, params, anchors, from, to)` mixes only that part of the film, which is what a video render uses. It synthesises `PREROLL_SECONDS` (the reverb's length plus time for the compressors to settle) before `from` and drops it, and matches the same span of the whole mix to within -120 dBFS. The automation curves still cover the whole film, because the pull bed is scaled by the film's fastest camera move.
+
+`studio sound <film.json> <out.wav> [--stems <dir>]` renders it and prints duration, integrated loudness and true peak. Sound params use the defaults in `params.rs` underneath film params and overrides, so film files do not need to carry the mixer keys.
 
 ## Stems and mixer
 

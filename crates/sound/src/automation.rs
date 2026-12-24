@@ -14,6 +14,41 @@ pub fn time_at(index: usize, length: usize, duration: f64) -> f64 {
     index as f64 / (length - 1) as f64 * duration
 }
 
+/// `value` at each control-rate time of a film-long curve, evaluated on every core: these
+/// curves span the whole film even when only a short span is mixed, and each point reads
+/// only the film.
+fn sample_film(
+    duration: f64,
+    value: impl Fn(f64) -> Result<f32, Problem> + Sync,
+) -> Result<Vec<f32>, Problem> {
+    let length = curve_length(duration);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let chunk = length.div_ceil(threads);
+    let mut out = vec![0.0; length];
+    std::thread::scope(|scope| {
+        let value = &value;
+        let workers: Vec<_> = out
+            .chunks_mut(chunk)
+            .enumerate()
+            .map(|(n, points)| {
+                scope.spawn(move || {
+                    for (i, point) in points.iter_mut().enumerate() {
+                        *point = value(time_at(n * chunk + i, length, duration))?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        // Joined in film order, so a bad film reports its earliest problem.
+        workers.into_iter().try_for_each(|worker| {
+            worker
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    })?;
+    Ok(out)
+}
+
 /// One-pole follower at control rate: fast when the target rises, slow when it falls.
 /// Taus are for ~95% settling in three time constants.
 pub fn follow_asymmetric(
@@ -73,12 +108,9 @@ pub fn camera_speed_curve(
     params: &BTreeMap<String, f64>,
     anchors: &Anchors,
 ) -> Result<Vec<f32>, Problem> {
-    let length = curve_length(film.duration);
-    let mut speed = vec![0.0; length];
-    for (i, item) in speed.iter_mut().enumerate() {
-        *item = camera_speed(film, time_at(i, length, film.duration), params, anchors)? as f32;
-    }
-    Ok(speed)
+    sample_film(film.duration, |t| {
+        Ok(camera_speed(film, t, params, anchors)? as f32)
+    })
 }
 
 /// Camera speed normalised to the film's fastest move and slew-limited. Values under
@@ -154,18 +186,15 @@ pub fn swell_openness_curve(
     params: &BTreeMap<String, f64>,
     anchors: &Anchors,
 ) -> Result<Vec<f32>, Problem> {
-    let length = curve_length(film.duration);
-    let mut target = vec![0.0; length];
-    for i in 0..length {
-        let t = time_at(i, length, film.duration);
+    let target = sample_film(film.duration, |t| {
         let state = state_at(film, t, params, anchors)?;
         let titles = state
             .titles
             .iter()
             .fold(0.0f64, |m, title| m.max(title.opacity));
         let progress = (t / film.duration).min(1.0).powi(2);
-        target[i] = (0.45 * progress + 0.7 * titles).min(1.0) as f32;
-    }
+        Ok((0.45 * progress + 0.7 * titles).min(1.0) as f32)
+    })?;
     Ok(follow_asymmetric(&target, SWELL_TAU, SWELL_TAU, 0.0))
 }
 

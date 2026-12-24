@@ -33,6 +33,7 @@ fn state(frame: u64) -> StageState {
 #[test]
 fn warp_renders_final_frame() {
     let mut stage = Stage::new(160, 90, Options { taps: 8, msaa: 1, warp: true }).unwrap();
+    assert!(stage.adapter().contains("vendor "), "{}", stage.adapter());
     let pixels = stage.render_pass(&state(0), Pass::Final).unwrap();
     assert_eq!(pixels.len(), 160 * 90 * 4);
     assert!(pixels.chunks_exact(4).any(|p| p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() > 20));

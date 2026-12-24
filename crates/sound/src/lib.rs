@@ -23,4 +23,4 @@ pub mod wav;
 
 pub use dsp::SAMPLE_RATE;
 pub use params::{VOICED_STEMS, VoicedStem, db_to_gain, resolve_sound_params};
-pub use render::{Mix, TAIL_SECONDS, render_film_audio, write_wav};
+pub use render::{Mix, TAIL_SECONDS, render_film_audio, render_film_audio_span, write_wav};

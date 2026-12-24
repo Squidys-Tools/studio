@@ -32,6 +32,7 @@ pub struct RenderArgs {
 pub struct EncodePlan {
     pub width: u32,
     pub height: u32,
+    /// Seconds into the WAV where the video's sound starts.
     pub from: f64,
     pub seconds: f64,
     pub prores: bool,
@@ -395,11 +396,15 @@ fn render_film_inner<'t>(
     }
 
     // Video carries the film's own mix unless --audio names a WAV or --silent drops it.
+    // The mix is only the rendered frames' span; a WAV from --audio runs from film time 0.
+    let clip_from = first as f64 / FPS as f64;
+    let clip_to = (first + frames) as f64 / FPS as f64;
     let mut scratch = Scratch::default();
     let mut mixed: Option<PathBuf> = None;
     if video && !args.silent && args.audio.is_none() {
         let started = Instant::now();
-        let mix = sound::render_film_audio(film, &params, &twin.anchors()).map_err(|e| e.to_string())?;
+        let mix = sound::render_film_audio_span(film, &params, &twin.anchors(), clip_from, clip_to)
+            .map_err(|e| e.to_string())?;
         let path = mix_path();
         scratch.files.push(path.clone());
         sound::write_wav(&path, &mix)?;
@@ -459,7 +464,8 @@ fn render_film_inner<'t>(
     let mut written = 0u64;
     if video {
         let plan = EncodePlan {
-            width, height, from: args.from, seconds: frames as f64 / FPS as f64, prores: ext == "mov",
+            width, height, seconds: frames as f64 / FPS as f64, prores: ext == "mov",
+            from: if mixed.is_some() { 0.0 } else { clip_from },
             wav_path: audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
             out_path: args.out.to_string_lossy().into_owned(),
         };
