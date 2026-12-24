@@ -11,7 +11,12 @@ Windows only. There is no upstream remote project; this repository is the whole 
 - `crates/stage` — the D3D11 film renderer: 3D scene, lens, post passes.
 - `crates/studio` — the studio binary: copy rendering, playback, render/copy/sound CLI commands, the API method handlers.
 - `crates/api` — the command API transport: `studio serve` (named pipe + stdio), `studio call`, JSON-RPC framing, jobs.
-- `copies/` — HTML/CSS copies of app UI (currently the inkling copy).
+- `copies/` — HTML/CSS copies of app UI (currently the inkling copy). The demo pictures in
+  `copies/inkling/assets/image-*` are plain gray placeholders: the originals were
+  third-party images cached from the web by inkling's demo seed and are not licensed for
+  redistribution, so they were replaced with same-size, same-format gray rectangles when
+  this repository was published. Layout, anchors and rendering behavior are unchanged;
+  only the image content is blank.
 - `fixtures/` — test films, copy fixtures, fonts, sound reference clips.
 - `vendor/` — the Blitz, Stylo, Taffy and vello_cpu forks. They are edited in place like our own code; `docs/renderer.md` lists every patch.
 - `tools/reference/` — capture and scoring scripts that record reference material from a real app.
