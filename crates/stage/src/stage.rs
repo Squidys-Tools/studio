@@ -198,10 +198,11 @@ pub struct Stage {
 /// The graphics adapter `device` runs on, for the log: its name, PCI ids and memory.
 fn describe_adapter(device: &ID3D11Device) -> windows::core::Result<String> {
     let desc = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? };
-    let name = String::from_utf16_lossy(&desc.Description);
+    // The name ends at its first NUL; a driver need not clear the rest of the array.
+    let name = desc.Description.split(|&c| c == 0).next().unwrap_or(&[]);
     Ok(format!(
         "{} (vendor {:04x}, device {:04x}, {} MiB dedicated)",
-        name.trim_end_matches('\0'),
+        String::from_utf16_lossy(name),
         desc.VendorId,
         desc.DeviceId,
         desc.DedicatedVideoMemory / (1024 * 1024),
