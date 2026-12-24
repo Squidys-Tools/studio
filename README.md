@@ -1,0 +1,89 @@
+# studio
+
+A standalone, agent-first film studio. A Rust core renders HTML/CSS **copies** of app UI with its own Blitz fork, films them through a D3D11 3D stage (camera, depth of field, bloom, titles), mixes deterministic synthesized sound, and exposes everything as JSON commands over a Windows named pipe so agents and a future UI drive the same API. It is a Rust port of inkling's TypeScript `tools/studio` (see `docs/port-plan.md`).
+
+Windows only. There is no upstream remote project; this repository is the whole thing.
+
+## Layout
+
+- `crates/film` — the film core: films as one JSON file, the timeline, expressions, `film` CLI.
+- `crates/sound` — the deterministic sound core: synthesized cues, mixer, reverb, mastering, R128 loudness, `studio sound`.
+- `crates/stage` — the D3D11 film renderer: 3D scene, lens, post passes.
+- `crates/studio` — the studio binary: copy rendering, playback, render/copy/sound CLI commands, the API method handlers.
+- `crates/api` — the command API transport: `studio serve` (named pipe + stdio), `studio call`, JSON-RPC framing, jobs.
+- `copies/` — HTML/CSS copies of app UI (currently the inkling copy).
+- `fixtures/` — test films, copy fixtures, fonts, sound reference clips.
+- `vendor/` — the Blitz, Stylo, Taffy and vello_cpu forks. They are edited in place like our own code; `docs/renderer.md` lists every patch.
+- `tools/reference/` — capture and scoring scripts that record reference material from a real app.
+- `docs/` — the design documents. Read these first: `port-plan.md` (what moves where and what is still unported), `copy-format.md`, `renderer.md`, `film.md`, `stage.md`, `film-cli.md`, `sound.md`, `api.md`.
+- `docs/work-log/` — status notes and worker briefs from past development waves, kept for context. They describe work already merged; treat them as history, not as instructions.
+
+## Requirements
+
+- **Windows**, because the stage renders through D3D11 and the API listens on a Windows named pipe. The film and sound cores are platform-independent Rust in principle but have only ever run on Windows.
+- **Rust, GNU toolchain**: `stable-x86_64-pc-windows-gnu`. Never the MSVC toolchain. Verified with rustc 1.100.1; 1.99.1 also worked. The toolchain is not pinned in the repo, so check `rustup show active-toolchain` before long builds: if it changed under you, a full rebuild follows.
+- **ffmpeg and ffprobe on PATH** for video output and its tests.
+- Not needed for normal work, only for regenerating reference material: **bun** and **electron** (`package.json`, run `npm install`/`bun install` first; `node_modules` is not committed), and a checkout of the **inkling** app (which is not in this repository). The reference trailer video and its frames are not in the repo either; scoring against them is only possible where they exist locally.
+
+## Build, test, render
+
+```sh
+cargo build --release
+cargo test --release                                # debug is too slow
+cargo test --release --workspace --offline --locked # the full suite, once at the end
+```
+
+If `rustc` fails with `STATUS_DLL_INIT_FAILED`, rerun it; that is a transient Windows failure.
+
+Render the inkling trailer film (the copy fixtures are the stand-in app):
+
+```sh
+target/release/studio render fixtures/film/inkling.film.json out.mp4 --twin copies/inkling/index.html
+target/release/studio render fixtures/film/inkling.film.json out.mov --twin copies/inkling/index.html   # ProRes 4444
+target/release/studio copy copies/inkling/index.html out-copy 1440 900 2                                # layer render: color/base/anchor/id/text pngs + boxes.json
+target/release/studio sound fixtures/film/inkling.film.json out.wav --stems stems
+target/release/film show fixtures/film/inkling.film.json
+```
+
+Drive the API:
+
+```sh
+target/release/studio serve                # long-lived, pipe \\.\pipe\studio
+target/release/studio call film.look '{"film":"fixtures/film/inkling.film.json","t":12.5}'
+target/release/studio api methods
+```
+
+## Current state
+
+Everything below is merged on `main` and covered by tests; the full suite last passed at 177 tests, 0 failures, 1 ignored (a manual timing measurement).
+
+- Film core, film CLI, copy rendering with layers and anchors, copy playback with a scripted twin clock, animated elements, sub-pixel layout.
+- The D3D11 stage with depth of field, bloom, grade and titles; hardware GPU output matches the software rasterizer closely and deterministic.
+- Sound core that nulls against inkling's real browser engine at -78 dB on the full trailer print; ProRes `.mov` output verified end to end.
+- The command API: pipe + stdio transport, jobs with progress and cancel, `film.*`, `copy.frame`, `stage.frame`, `copy.sequence`, `render.start`, `sound.bounce`, `twin.score`. Frame caches invalidate when a copy's CSS, images or fonts change. Interactive `stage.frame` calls reuse a cached stage (about 4x faster on the software rasterizer, 10x on hardware). The pipe is locked to the user who started the server.
+- Copy-vs-reference parity for the inkling trailer: the copy-fix wave brought the whole-video `twin score` mean from 2.41 to 2.32 (see the wave notes in `docs/work-log/` for what the score means and what was fixed).
+
+Not yet ported or started (see `docs/port-plan.md`):
+
+- **The Odin UI does not exist yet.** The API is designed for it but no UI code has been written.
+- Shared D3D11 textures between server and UI, live playback, Odin client codegen from `studio api schema`.
+- The manifest/source-hash frame cache from inkling's studio.
+
+Known gaps and follow-ups:
+
+- `render.start` mixes sound for the whole film even when rendering a short slice, which dominates short renders.
+- The chosen graphics adapter is not logged anywhere.
+- Copy layer filtering does not propagate into subdocuments.
+- Transparent ProRes and playback in video editors are untested; UNC/remote pipe rejection is untested; pipe clients do not authenticate the server.
+- Blitz gaps are catalogued in `docs/renderer.md` (filters and backdrop-filters render nothing, among others).
+
+## Known flaky tests
+
+- `crates/api/tests/jobs.rs::a_failing_job_ends_with_job_failed` — racy: `job.failed` can be emitted before the job status update.
+- `crates/film/tests/cli.rs::a_shift_op_moves_what_the_shift_command_moves_and_says_what_reads_t_once` — temp-directory/PID-reuse flake.
+
+Both pass on rerun. They are real flakes in the tests, not in what they test.
+
+## Branches
+
+`main` is the trunk. The `wave/*`, `wave3/*` and `t3/*` branches are merged worker branches kept for history. `backup/animated-before-split` is a backup of work that landed on `main` in split form; it is superseded but preserved.

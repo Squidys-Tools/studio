@@ -1,0 +1,9 @@
+# Task: keep the 3D stage alive between `stage.frame` calls
+
+Today `stage.frame` (`crates/studio/src/methods/frames.rs`, `fn stage_frame`) calls `render::render_film` (`crates/studio/src/render.rs`), which builds a fresh `stage::Stage` (`Stage::new(width, height, Options { taps, msaa: 4, warp })`) on every uncached call: a D3D11 device, shaders, targets. The Odin UI will call `stage.frame` constantly while scrubbing, so that setup cost matters.
+
+1. **Measure first.** Time an uncached `stage.frame` today (e.g. a `studio serve --stdio` session or the `api_methods` test harness, varying `t` so the file cache misses), with `warp: true` and, if it works on this machine, the hardware GPU. Split the time into stage creation vs. the rest. Record the numbers.
+2. **Cache the stage in the session**, like `Players` caches copy players (`session.extra::<...>()`), keyed by everything `Stage::new` takes (size, taps, msaa, warp). Find out whether a `Stage`/D3D11 device may move between threads; if not, give it its own thread the way `Players` does. Bound the cache (e.g. last 2). A stage that fails (device lost, panic) must be dropped and rebuilt next call, not poison the session.
+3. **Refactor `render_film` minimally** so it can take an existing stage (e.g. split out a function that takes `&mut Stage`); the CLI `studio render` path keeps creating its own and its output stays byte-identical.
+4. **Pixel identity is required:** a frame from a reused stage must be byte-identical to a fresh one (state like previous frames' textures, titles cache, uploaded twin, DOF history must not leak). Add a test in `crates/studio/tests/api_methods.rs` that renders t=A, then t=B, then t=A again with a different cache-busting param or by deleting the PNG, and compares against a fresh-stage render; and different films/twins through the same stage.
+5. Measure again and report before/after per uncached frame.

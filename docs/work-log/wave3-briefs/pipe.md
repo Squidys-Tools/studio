@@ -1,0 +1,13 @@
+# Task: verify the pipe refuses other Windows users (and lock it in with a test)
+
+`crates/api/src/serve.rs` gives each `\\.\pipe\studio` instance the SDDL `D:P(A;;GA;;;OW)(A;;GA;;;SY)` (owner rights + SYSTEM, protected DACL). Nobody has proven another user is actually refused; the previous agent only read the ACL.
+
+Constraint: the user is **non-admin** on this machine, so you cannot create a second local account or log on as one. Do not ask for credentials. Find a rigorous proof that works without admin, for example:
+
+- Start `studio serve --pipe <unique-name>` (detached, record its PID, stop only that PID). Read the **live** pipe's security descriptor (open a client handle and call `GetSecurityInfo`, or `GetFileSecurityW` on the pipe path) and confirm the owner, the DACL, that it is protected, and that no inherited or extra ACEs appear.
+- Run a real Windows access check for **other principals** against that live descriptor: `AuthzInitializeResourceManager` + `AuthzInitializeContextFromSid` + `AuthzAccessCheck`, asking for `FILE_GENERIC_READ | FILE_GENERIC_WRITE`, for: Everyone (S-1-1-0), Authenticated Users (S-1-5-11), BUILTIN\Users (S-1-5-32-545), BUILTIN\Administrators (S-1-5-32-544), Anonymous (S-1-5-7), Guest, another real local account SID if one exists (`net user`, `LookupAccountNameW`), the current user (must be granted) and SYSTEM (granted). Report the granted mask per SID.
+- OWNER RIGHTS (`OW`) applies to whoever owns the object. Check what the owner of the pipe is, and whether a server started from an elevated admin token would make BUILTIN\Administrators the owner (so other admins get in). Decide whether that matters and say so.
+- If achievable without admin, also try connecting from a process whose token cannot match the owner (for example a restricted token from `CreateRestrictedToken` with the user SID deny-only, or a low-integrity process) and show `CreateFileW` on the pipe fails with ACCESS_DENIED while a normal client succeeds. Say plainly that this is a proxy for "another user", not the same thing.
+- Check the pipe-squatting race: does `CreateNamedPipeW` pass `FILE_FLAG_FIRST_PIPE_INSTANCE` for the first instance, so another user cannot pre-create `\\.\pipe\studio` and pose as the server? If not, fix the server (first-instance flag; fail clearly if the name is already taken) with a test. Report the client side (does a client verify the server's identity?) as a follow-up unless the fix is trivial.
+
+Turn the access checks into an automated test (in `crates/studio/tests/api_pipe.rs` or `crates/api/tests/`), using the `windows-sys` dependency already in the workspace (add features to it only if needed). If you find a real hole, fix it with a test that fails before the fix and passes after.
