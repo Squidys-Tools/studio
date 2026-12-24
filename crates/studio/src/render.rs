@@ -403,7 +403,11 @@ fn render_film_inner<'t>(
     let mut mixed: Option<PathBuf> = None;
     if video && !args.silent && args.audio.is_none() {
         let started = Instant::now();
-        let mix = sound::render_film_audio_span(film, &params, &twin.anchors(), clip_from, clip_to)
+        // With the sound defaults underneath, as `studio sound` mixes: `params` holds only
+        // the film's own, and synthesis alone would leave every fader up and nothing in the
+        // reverb.
+        let mix_params = sound::resolve_sound_params(film, &args.params);
+        let mix = sound::render_film_audio_span(film, &mix_params, &twin.anchors(), clip_from, clip_to)
             .map_err(|e| e.to_string())?;
         let path = mix_path();
         scratch.files.push(path.clone());
