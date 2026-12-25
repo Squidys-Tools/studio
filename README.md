@@ -26,6 +26,7 @@ It runs on Windows and Linux. There is no upstream remote project; this reposito
 ## Requirements
 
 - **Windows or Linux**, x86_64.
+- **On Linux, the fontconfig and OpenSSL headers** (`apt install pkg-config libfontconfig1-dev libssl-dev`).
 - **A Vulkan 1.3 driver.** Any current graphics driver has one. The tests and `--software` render on the CPU instead, with Mesa's lavapipe: on Ubuntu, `apt install mesa-vulkan-drivers`; on Windows, install [MSYS2](https://www.msys2.org) and run `tools/lavapipe.ps1`.
 - **Rust.** On Windows the GNU toolchain, `stable-x86_64-pc-windows-gnu`, never MSVC; on Linux, stable. Verified with rustc 1.100.1; 1.99.1 also worked. The toolchain is not pinned in the repo, so check `rustup show active-toolchain` before long builds: if it changed under you, a full rebuild follows.
 - **ffmpeg and ffprobe on PATH** for video output and its tests.
