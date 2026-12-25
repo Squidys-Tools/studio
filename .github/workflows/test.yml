@@ -35,6 +35,32 @@ jobs:
           ./tools/lavapipe.ps1
           "PATH=$env:PATH;C:\msys64\ucrt64\bin" >> $env:GITHUB_ENV
 
+      - name: Why is no Vulkan driver found (temporary)
+        shell: pwsh
+        run: |
+          Get-ChildItem C:\msys64\ucrt64\share\vulkan\icd.d | ForEach-Object { $_.FullName; Get-Content $_ }
+          Get-ChildItem C:\msys64\ucrt64\bin\*lvp*, C:\msys64\ucrt64\bin\*vulkan*, C:\msys64\ucrt64\bin\*LLVM*
+          Get-ItemProperty HKLM:\SOFTWARE\Khronos\Vulkan\Drivers
+          where.exe vulkan-1.dll libstdc++-6.dll zlib1.dll libzstd.dll libLLVM-23.dll
+          mkdir probe | Out-Null
+          @'
+          #include <windows.h>
+          #include <stdio.h>
+          typedef int (*F)(const void*, const void*, void**);
+          int main(int c, char **v) {
+            if (c > 1) { HMODULE d = LoadLibraryExA(v[1], 0, 0x1100); printf("default dirs: %p %lu\n", d, GetLastError());
+              d = LoadLibraryA(v[1]); printf("plain: %p %lu\n", d, GetLastError()); return 0; }
+            HMODULE h = LoadLibraryA("vulkan-1.dll"); char p[300] = ""; GetModuleFileNameA(h, p, 300);
+            printf("loader %s\n", p);
+            struct { int s; void *n; int f; void *a; int lc; void *l; int ec; void *e; } ci = { 1 };
+            void *i = 0; printf("vkCreateInstance %d\n", ((F)GetProcAddress(h, "vkCreateInstance"))(&ci, 0, &i)); return 0; }
+          '@ | Set-Content probe\p.c
+          gcc probe\p.c -o probe\p.exe
+          .\probe\p.exe C:\msys64\ucrt64\bin\vulkan_lvp.dll
+          $env:VK_LOADER_DEBUG = 'all'
+          .\probe\p.exe 2>&1 | ForEach-Object { "$_" }
+          exit 1
+
       - name: Show tool versions
         shell: bash
         run: |
