@@ -40,6 +40,10 @@ cargo test --release --workspace --offline --locked # the full suite, once at th
 
 If `rustc` fails with `STATUS_DLL_INIT_FAILED`, rerun it; that is a transient Windows failure.
 
+GitHub Actions runs the full suite on Windows for every pull request and every push to `main`
+(`.github/workflows/test.yml`). The runners have no GPU, so this covers the software
+rasterizer (WARP) only; check hardware GPU output on a real machine.
+
 Render the inkling trailer film (the copy fixtures are the stand-in app):
 
 ```sh
@@ -88,4 +92,8 @@ It passes on rerun. The flake is in the test, not in what it tests.
 
 ## Branches
 
-`main` is the trunk. The `wave/*`, `wave3/*` and `t3/*` branches are merged worker branches kept for history. `backup/animated-before-split` is a backup of work that landed on `main` in split form; it is superseded but preserved.
+`main` is the trunk. The `wave/*`, `wave3/*` and `t3/*` worker branches from past waves are merged into `main`, so nothing depends on keeping them. `backup/animated-before-split` is a backup of work that landed on `main` in split form; it is superseded but preserved.
+
+## License
+
+MIT, see `LICENSE`. The forks in `vendor/` and the bundled fonts keep their own licenses, found beside them.
