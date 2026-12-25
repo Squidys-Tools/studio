@@ -1,26 +1,20 @@
-//! The D3D11 film renderer: the physical stage into a half-float scene target, then
+//! The Vulkan film renderer: the physical stage into a half-float scene target, then
 //! depth of field, bloom and the final grade as fullscreen passes.
 
-use crate::geometry::{self, Vertex, WindowGeometry};
+use crate::geometry::{self, GeometryGroup, Vertex, WindowGeometry};
+use crate::gpu::{Buffer, Gpu, Image, PipelineSpec, Pipelines};
 use crate::lens::{self, CameraPose};
 use crate::math::{self, FAR_DISTANCE_PT, MAX_BLUR_FRACT, MM_PER_PT, SENSOR_WIDTH_MM, TAPS_FULL};
-use crate::shaders;
-use std::ffi::CString;
+use ash::vk;
 use std::fmt;
-use std::mem::size_of;
-use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::Fxc::{D3DCompile, D3DCOMPILE_OPTIMIZATION_LEVEL3};
-use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob, ID3DInclude};
-use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::core::{Interface, PCSTR};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub taps: usize,
     pub msaa: u32,
-    pub warp: bool,
+    /// Render on the CPU, with a software Vulkan driver, even where there is a GPU.
+    pub software: bool,
 }
 
 impl Default for Options {
@@ -28,7 +22,7 @@ impl Default for Options {
         Self {
             taps: TAPS_FULL,
             msaa: 4,
-            warp: false,
+            software: false,
         }
     }
 }
@@ -111,7 +105,7 @@ impl From<&film::Frame> for StageState {
 }
 
 #[derive(Debug)]
-pub struct StageError(String);
+pub struct StageError(pub(crate) String);
 
 impl fmt::Display for StageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -119,135 +113,104 @@ impl fmt::Display for StageError {
     }
 }
 impl std::error::Error for StageError {}
-impl From<windows::core::Error> for StageError {
-    fn from(error: windows::core::Error) -> Self {
-        StageError(error.to_string())
-    }
-}
 fn err<T>(msg: impl Into<String>) -> Result<T, StageError> {
     Err(StageError(msg.into()))
 }
 
-#[derive(Clone)]
-struct Target {
-    texture: ID3D11Texture2D,
-    srv: Option<ID3D11ShaderResourceView>,
-    rtv: Option<ID3D11RenderTargetView>,
-    width: u32,
-    height: u32,
+const HALF: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+const BYTES: vk::Format = vk::Format::R8G8B8A8_UNORM;
+const TWIN: vk::Format = vk::Format::R8G8B8A8_SRGB;
+/// Every Vulkan driver has it as a depth target.
+const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
+/// More than the draws of one frame, each with a descriptor set and up to two uniform slots.
+const DRAWS: u32 = 16;
+/// The largest uniform block is the scene's 44 floats.
+const UNIFORM_BYTES: usize = 44 * size_of::<f32>();
+
+/// A shader compiled by `shaders/build.sh`.
+macro_rules! spv {
+    ($name:literal) => {
+        include_bytes!(concat!("../shaders/spv/", $name, ".spv"))
+    };
 }
 
 struct Targets {
-    scene_msaa: Target,
-    scene: Target,
-    coc: Target,
-    depth_viz: Target,
-    coc_viz: Target,
-    dof: Target,
-    bloom_quarter: Target,
-    bloom_eighth: Target,
-    bloom_sixteenth: Target,
-    bloom_eighth_up: Target,
-    bloom_out: Target,
-    final_u8: Target,
-    depth_view: ID3D11DepthStencilView,
-    readback: ID3D11Texture2D,
+    /// The multisampled scene, resolved into `scene`; none when the scene has one sample.
+    scene_msaa: Option<Image>,
+    depth: Image,
+    scene: Image,
+    coc: Image,
+    depth_viz: Image,
+    coc_viz: Image,
+    dof: Image,
+    bloom_quarter: Image,
+    bloom_eighth: Image,
+    bloom_sixteenth: Image,
+    bloom_eighth_up: Image,
+    bloom_out: Image,
+    final_u8: Image,
 }
 
 struct Mesh {
-    vertices: ID3D11Buffer,
-    indices: ID3D11Buffer,
-    index_count: u32,
+    vertices: Buffer,
+    indices: Buffer,
 }
 
-struct Texture {
-    texture: ID3D11Texture2D,
-    srv: ID3D11ShaderResourceView,
-    width: u32,
-    height: u32,
+struct Shaders {
+    surface: vk::Pipeline,
+    edge: vk::Pipeline,
+    window: vk::Pipeline,
+    coc: vk::Pipeline,
+    depth_viz: vk::Pipeline,
+    coc_viz: vk::Pipeline,
+    dof: vk::Pipeline,
+    bloom_prefilter: vk::Pipeline,
+    bloom_down: vk::Pipeline,
+    bloom_up: vk::Pipeline,
+    final_grade: vk::Pipeline,
+    copy: vk::Pipeline,
+}
+
+/// Uniform blocks for one frame, handed out front to back.
+struct Uniforms {
+    buffer: Buffer,
+    stride: usize,
+    next: usize,
+}
+
+impl Uniforms {
+    fn push(&mut self, values: &[f32]) -> vk::DescriptorBufferInfo {
+        let offset = self.next * self.stride;
+        self.next += 1;
+        self.buffer.write(offset, values);
+        block(&self.buffer, offset, size_of_val(values))
+    }
+}
+
+fn block(buffer: &Buffer, offset: usize, bytes: usize) -> vk::DescriptorBufferInfo {
+    vk::DescriptorBufferInfo { buffer: buffer.buffer, offset: offset as u64, range: bytes as u64 }
 }
 
 pub struct Stage {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
     width: u32,
     height: u32,
-    options: Options,
-    msaa: u32,
     targets: Targets,
     surface: Mesh,
     window: Mesh,
     window_geometry: WindowGeometry,
-    shaders: ShaderSet,
-    input_layout: ID3D11InputLayout,
-    scene_cb: ID3D11Buffer,
-    object_cb: ID3D11Buffer,
-    post_cb: ID3D11Buffer,
-    taps_cb: ID3D11Buffer,
-    depth_enabled: ID3D11DepthStencilState,
-    depth_disabled: ID3D11DepthStencilState,
-    rasterizer: ID3D11RasterizerState,
-    linear_sampler: ID3D11SamplerState,
-    aniso_sampler: ID3D11SamplerState,
-    placeholder: Texture,
-    twin: Option<Texture>,
-    titles: Texture,
-    adapter: String,
-}
-
-/// The graphics adapter `device` runs on, for the log: its name, PCI ids and memory.
-fn describe_adapter(device: &ID3D11Device) -> windows::core::Result<String> {
-    let desc = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? };
-    // The name ends at its first NUL; a driver need not clear the rest of the array.
-    let name = desc.Description.split(|&c| c == 0).next().unwrap_or(&[]);
-    Ok(format!(
-        "{} (vendor {:04x}, device {:04x}, {} MiB dedicated)",
-        String::from_utf16_lossy(name),
-        desc.VendorId,
-        desc.DeviceId,
-        desc.DedicatedVideoMemory / (1024 * 1024),
-    ))
-}
-
-fn blob_bytes(blob: &ID3DBlob) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()) }
-}
-
-fn compile_shader(source: &str, entry: &str, target: &str, label: &str) -> Result<ID3DBlob, StageError> {
-    let entry = CString::new(entry).unwrap();
-    let target = CString::new(target).unwrap();
-    let name = CString::new(label).unwrap();
-    let mut code = None;
-    let mut errors = None;
-    let result = unsafe {
-        D3DCompile(
-            source.as_ptr() as _,
-            source.len(),
-            PCSTR(name.as_ptr() as *const u8),
-            None,
-            Option::<&ID3DInclude>::None,
-            PCSTR(entry.as_ptr() as *const u8),
-            PCSTR(target.as_ptr() as *const u8),
-            D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut code,
-            Some(&mut errors),
-        )
-    };
-    if let Err(error) = result {
-        let detail = errors.as_ref().map(|blob| {
-            String::from_utf8_lossy(blob_bytes(blob)).trim().to_string()
-        });
-        return err(match detail {
-            Some(detail) if !detail.is_empty() => format!("{label}: {detail}"),
-            _ => format!("{label}: shader compile failed: {error}"),
-        });
-    }
-    code.ok_or_else(|| StageError(format!("{label}: shader compile returned no bytecode")))
-}
-
-fn align16(n: usize) -> usize {
-    (n + 15) & !15
+    shaders: Shaders,
+    pipelines: Pipelines,
+    uniforms: Uniforms,
+    taps: Buffer,
+    linear_sampler: vk::Sampler,
+    aniso_sampler: vk::Sampler,
+    placeholder: Image,
+    twin: Option<Image>,
+    titles: Image,
+    upload: Option<Buffer>,
+    readback: Buffer,
+    // Everything above holds it too; the last one to go closes the device.
+    gpu: Arc<Gpu>,
 }
 
 fn srgb_hex(hex: &str) -> [f32; 3] {
@@ -272,104 +235,61 @@ impl Stage {
         if options.taps == 0 || options.taps > TAPS_FULL {
             return err(format!("taps must be 1..{TAPS_FULL}"));
         }
-        let driver = if options.warp {
-            D3D_DRIVER_TYPE_WARP
-        } else {
-            D3D_DRIVER_TYPE_HARDWARE
-        };
-        let mut device = None;
-        let mut context = None;
-        unsafe {
-            D3D11CreateDevice(
-                Option::<&windows::Win32::Graphics::Dxgi::IDXGIAdapter>::None,
-                driver,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_FLAG(0),
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-        }
-        let device = device.ok_or_else(|| StageError("D3D11CreateDevice returned no device".into()))?;
-        let context = context.ok_or_else(|| StageError("D3D11CreateDevice returned no context".into()))?;
-        // A failed query only costs the log its name; it must not fail the stage.
-        let adapter = describe_adapter(&device).unwrap_or_else(|e| format!("unknown adapter: {e}"));
-        let driver_name = if options.warp { "WARP" } else { "hardware" };
+        let gpu = Gpu::new(options.software)?;
         // stderr, because `studio serve --stdio` keeps stdout for the protocol.
-        eprintln!("stage {width}x{height} on {driver_name} adapter: {adapter}");
-
-        let mut msaa = options.msaa.max(1);
-        while msaa > 1 {
-            let levels = unsafe { device.CheckMultisampleQualityLevels(DXGI_FORMAT_R16G16B16A16_FLOAT, msaa) }.unwrap_or(0);
-            if levels > 0 {
-                break;
-            }
-            msaa /= 2;
+        let kind = if gpu.software { "software" } else { "hardware" };
+        eprintln!("stage {width}x{height} on {kind} adapter: {}", gpu.adapter);
+        let blit = vk::FormatFeatureFlags::BLIT_SRC | vk::FormatFeatureFlags::BLIT_DST | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR;
+        if !gpu.supports(TWIN, blit) {
+            return err(format!("{} cannot make mips of an sRGB image", gpu.adapter));
         }
 
-        let shaders = compile_shaders(&device, options.taps)?;
-        let input_layout = create_input_layout(&device, &shaders.scene_vs_source)?;
-        let surface_geometry = geometry::create_surface_geometry();
+        let samples = gpu.sample_count(options.msaa);
+        let mut pipelines = Pipelines::new(&gpu, DRAWS)?;
+        let shaders = create_shaders(&mut pipelines, options.taps, samples)?;
+        let linear_sampler = pipelines.sampler(None)?;
+        let aniso = gpu.anisotropy.then(|| gpu.limits.max_sampler_anisotropy.min(8.0));
+        let aniso_sampler = pipelines.sampler(aniso)?;
+        let (surface_vertices, surface_indices) = geometry::create_surface_geometry();
         let window_geometry = geometry::create_window_geometry();
-        let surface = create_mesh(&device, &surface_geometry.0, &surface_geometry.1)?;
-        let window = create_mesh(
-            &device,
-            &window_geometry.vertices,
-            &window_geometry.indices,
-        )?;
-        let targets = create_targets(&device, width, height, msaa)?;
-        let scene_cb = create_constant_buffer(&device, 44 * size_of::<f32>())?;
-        let object_cb = create_constant_buffer(&device, 24 * size_of::<f32>())?;
-        let post_cb = create_constant_buffer(&device, 16 * size_of::<f32>())?;
-        let taps_cb = create_constant_buffer(&device, options.taps * 4 * size_of::<f32>())?;
-        let depth_enabled = create_depth_state(&device, true)?;
-        let depth_disabled = create_depth_state(&device, false)?;
-        let rasterizer = create_rasterizer(&device)?;
-        let linear_sampler = create_sampler(&device, false)?;
-        let aniso_sampler = create_sampler(&device, true)?;
-        let placeholder = create_placeholder(&device)?;
-        let titles = create_titles_texture(&device, width, height)?;
-        let zeros = vec![0u8; width as usize * height as usize * 4];
-        unsafe {
-            context.UpdateSubresource(&titles.texture, 0, None, zeros.as_ptr() as _, width * 4, width * height * 4);
-        }
+        let texture = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
+        let one = vk::SampleCountFlags::TYPE_1;
+        let stride = UNIFORM_BYTES.next_multiple_of(gpu.limits.min_uniform_buffer_offset_alignment as usize);
+        let bytes = width as usize * height as usize * 4;
 
         let mut stage = Stage {
-            device,
-            context,
             width,
             height,
-            options,
-            msaa,
-            targets,
-            surface,
-            window,
+            targets: create_targets(&gpu, width, height, samples)?,
+            surface: create_mesh(&gpu, &surface_vertices, &surface_indices)?,
+            window: create_mesh(&gpu, &window_geometry.vertices, &window_geometry.indices)?,
             window_geometry,
             shaders,
-            input_layout,
-            scene_cb,
-            object_cb,
-            post_cb,
-            taps_cb,
-            depth_enabled,
-            depth_disabled,
-            rasterizer,
+            uniforms: Uniforms {
+                buffer: Buffer::new(&gpu, stride * 2 * DRAWS as usize, vk::BufferUsageFlags::UNIFORM_BUFFER)?,
+                stride,
+                next: 0,
+            },
+            taps: Buffer::with_data(&gpu, &tap_values(options.taps), vk::BufferUsageFlags::UNIFORM_BUFFER)?,
             linear_sampler,
             aniso_sampler,
-            placeholder,
+            pipelines,
+            placeholder: Image::new(&gpu, (1, 1), 1, BYTES, one, texture)?,
             twin: None,
-            titles,
-            adapter,
+            titles: Image::new(&gpu, (width, height), 1, BYTES, one, texture)?,
+            upload: None,
+            readback: Buffer::new(&gpu, bytes, vk::BufferUsageFlags::TRANSFER_DST)?,
+            gpu,
         };
-        stage.upload_taps()?;
+        stage.fill_upload(&[12, 11, 10, 255])?;
+        stage.copy_upload(&stage.placeholder)?;
+        stage.set_titles(None)?;
         Ok(stage)
     }
 
     /// The graphics adapter this stage renders on, as it was logged.
     pub fn adapter(&self) -> &str {
-        &self.adapter
+        &self.gpu.adapter
     }
 
     pub fn set_twin(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<(), StageError> {
@@ -379,21 +299,17 @@ impl Stage {
         if rgba.len() != width as usize * height as usize * 4 {
             return err("twin rgba length does not match its size");
         }
-        if self.twin.as_ref().is_none_or(|t| t.width != width || t.height != height) {
-            self.twin = Some(create_twin_texture(&self.device, width, height)?);
-        }
-        let twin = self.twin.as_ref().unwrap();
-        unsafe {
-            self.context.UpdateSubresource(
-                &twin.texture,
-                0,
-                None,
-                rgba.as_ptr() as _,
-                width * 4,
-                width * height * 4,
-            );
-            self.context.GenerateMips(&twin.srv);
-        }
+        self.fill_upload(rgba)?;
+        let twin = match self.twin.take() {
+            Some(twin) => twin,
+            None => {
+                let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
+                let levels = width.max(height).ilog2() + 1;
+                Image::new(&self.gpu, (width, height), levels, TWIN, vk::SampleCountFlags::TYPE_1, usage)?
+            }
+        };
+        self.copy_upload(&twin)?;
+        self.twin = Some(twin);
         Ok(())
     }
 
@@ -404,30 +320,58 @@ impl Stage {
     /// Upload premultiplied, sRGB-encoded RGBA titles at the output size. `None` clears them.
     pub fn set_titles(&mut self, rgba: Option<&[u8]>) -> Result<(), StageError> {
         let len = self.width as usize * self.height as usize * 4;
-        let zeros;
-        let data = match rgba {
-            Some(data) => {
-                if data.len() != len {
-                    return err(format!("titles must be {}×{} RGBA, {} bytes", self.width, self.height, len));
-                }
-                data
+        match rgba {
+            Some(data) if data.len() != len => {
+                return err(format!("titles must be {}×{} RGBA, {} bytes", self.width, self.height, len));
             }
-            None => {
-                zeros = vec![0u8; len];
-                &zeros
-            }
-        };
-        unsafe {
-            self.context.UpdateSubresource(
-                &self.titles.texture,
-                0,
-                None,
-                data.as_ptr() as _,
-                self.width * 4,
-                self.width * self.height * 4,
-            );
+            Some(data) => self.fill_upload(data)?,
+            None => self.fill_upload(&vec![0; len])?,
         }
+        self.copy_upload(&self.titles)
+    }
+
+    fn fill_upload(&mut self, data: &[u8]) -> Result<(), StageError> {
+        if self.upload.as_ref().is_none_or(|b| b.size < data.len()) {
+            self.upload = None;
+            self.upload = Some(Buffer::new(&self.gpu, data.len(), vk::BufferUsageFlags::TRANSFER_SRC)?);
+        }
+        self.upload.as_mut().unwrap().write(0, data);
         Ok(())
+    }
+
+    /// Replace `image` with the upload buffer's pixels and make its mips from them.
+    fn copy_upload(&self, image: &Image) -> Result<(), StageError> {
+        use vk::ImageLayout as L;
+        let gpu = &self.gpu;
+        let upload = self.upload.as_ref().unwrap();
+        gpu.submit(|commands| {
+            gpu.transition(commands, image, 0..image.levels, L::UNDEFINED, L::TRANSFER_DST_OPTIMAL);
+            let copy = vk::BufferImageCopy::default()
+                .image_subresource(image.layers(0))
+                .image_extent(vk::Extent3D { width: image.width, height: image.height, depth: 1 });
+            unsafe { gpu.device.cmd_copy_buffer_to_image(commands, upload.buffer, image.image, L::TRANSFER_DST_OPTIMAL, &[copy]) };
+            let corner = |level: u32| vk::Offset3D {
+                x: (image.width >> level).max(1) as i32,
+                y: (image.height >> level).max(1) as i32,
+                z: 1,
+            };
+            for level in 1..image.levels {
+                gpu.transition(commands, image, level - 1..level, L::TRANSFER_DST_OPTIMAL, L::TRANSFER_SRC_OPTIMAL);
+                let blit = vk::ImageBlit::default()
+                    .src_subresource(image.layers(level - 1))
+                    .src_offsets([vk::Offset3D::default(), corner(level - 1)])
+                    .dst_subresource(image.layers(level))
+                    .dst_offsets([vk::Offset3D::default(), corner(level)]);
+                unsafe {
+                    gpu.device.cmd_blit_image(commands, image.image, L::TRANSFER_SRC_OPTIMAL, image.image, L::TRANSFER_DST_OPTIMAL, &[blit], vk::Filter::LINEAR);
+                }
+            }
+            if image.levels > 1 {
+                gpu.transition(commands, image, 0..image.levels - 1, L::TRANSFER_SRC_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
+            }
+            gpu.transition(commands, image, image.levels - 1..image.levels, L::TRANSFER_DST_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
+            Ok(())
+        })
     }
 
     pub fn render(&mut self, state: &StageState) -> Result<Vec<u8>, StageError> {
@@ -435,725 +379,317 @@ impl Stage {
     }
 
     pub fn render_pass(&mut self, state: &StageState, pass: Pass) -> Result<Vec<u8>, StageError> {
-        self.render_pipeline(state, pass != Pass::Final)?;
-        if pass != Pass::Final {
-            let input = match pass {
-                Pass::Scene => self.targets.scene.srv.clone().unwrap(),
-                Pass::Depth => self.targets.depth_viz.srv.clone().unwrap(),
-                Pass::Coc => self.targets.coc_viz.srv.clone().unwrap(),
-                Pass::Dof => self.targets.dof.srv.clone().unwrap(),
-                Pass::Bloom => self.targets.bloom_out.srv.clone().unwrap(),
-                Pass::Final => unreachable!(),
-            };
-            self.run_post(
-                self.shaders.copy_ps.clone(),
-                self.targets.final_u8.clone(),
-                &[Some(input)],
-                self.post_cb.clone(),
-                [0.0; 16],
-            )?;
-        }
-        self.readback_u8()
+        self.pipelines.reset_sets()?;
+        self.uniforms.next = 0;
+        let gpu = self.gpu.clone();
+        gpu.submit(|commands| self.record(commands, state, pass))?;
+        Ok(self.readback.read())
     }
 
     pub fn window_geometry(&self) -> &WindowGeometry {
         &self.window_geometry
     }
 
-    fn upload_taps(&mut self) -> Result<(), StageError> {
-        let mut data = vec![0.0f32; self.options.taps * 4];
-        for i in 0..self.options.taps {
-            let (x, y) = math::golden_tap(i, self.options.taps);
-            data[i * 4] = x as f32;
-            // D3D uv v grows downward; the GL tap spiral's y grows upward.
-            data[i * 4 + 1] = -(y as f32);
-            data[i * 4 + 2] = (x * x + y * y).sqrt() as f32;
-        }
-        unsafe {
-            self.context.UpdateSubresource(&self.taps_cb, 0, None, data.as_ptr() as _, 0, 0);
-        }
-        Ok(())
-    }
+    /// The whole frame, ending with the pass's pixels in the readback buffer.
+    fn record(&mut self, commands: vk::CommandBuffer, state: &StageState, pass: Pass) -> Result<(), StageError> {
+        self.record_scene(commands, state)?;
 
-    fn write_scene_constants(&self, state: &StageState) {
-        let aspect = self.width as f64 / self.height as f64;
-        let (view, projection) = lens::shader_matrices(&state.camera, aspect, state.lift);
-        let lens_position = lens::pose_position(&state.camera);
-        let mut values = [0.0f32; 44];
-        values[..16].copy_from_slice(&view);
-        values[16..32].copy_from_slice(&projection);
-        values[32] = (state.light_centre.0 - 720.0) as f32;
-        values[33] = (state.light_centre.1 - 450.0) as f32;
-        values[34] = state.light_sigma as f32;
-        values[36] = state.light_edge as f32;
-        values[37] = state.light_peak as f32;
-        values[40] = lens_position[0] as f32;
-        values[41] = lens_position[1] as f32;
-        values[42] = lens_position[2] as f32;
-        unsafe {
-            self.context.UpdateSubresource(&self.scene_cb, 0, None, values.as_ptr() as _, 0, 0);
-        }
-    }
-
-    fn write_object_constants(&self, lift: Option<f64>, color: [f32; 3], params: [f32; 4]) {
-        let mut values = [0.0f32; 24];
-        // Row-vector translation matrix. The window vertices already extrude downward from y=0.
-        values[0] = 1.0;
-        values[5] = 1.0;
-        values[10] = 1.0;
-        values[15] = 1.0;
-        if let Some(lift) = lift {
-            values[13] = lift as f32;
-        }
-        values[16] = color[0];
-        values[17] = color[1];
-        values[18] = color[2];
-        values[19] = 1.0;
-        values[20..24].copy_from_slice(&params);
-        unsafe {
-            self.context.UpdateSubresource(&self.object_cb, 0, None, values.as_ptr() as _, 0, 0);
-        }
-    }
-
-    fn render_pipeline(&self, state: &StageState, visualizations: bool) -> Result<(), StageError> {
-        self.write_scene_constants(state);
-        unsafe {
-            let scene_buffers = [Some(self.scene_cb.clone()), Some(self.object_cb.clone())];
-            self.context.VSSetConstantBuffers(0, Some(&scene_buffers));
-            self.context.PSSetConstantBuffers(0, Some(&scene_buffers));
-            self.context.RSSetState(&self.rasterizer);
-            self.context.OMSetBlendState(Option::<&ID3D11BlendState>::None, None, 0xffffffff);
-            self.set_viewport(self.width, self.height);
-
-            // Scene: surface, window rim and window cap into the MSAA half-float target.
-            let rtvs = [self.targets.scene_msaa.rtv.clone()];
-            self.context.OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_view));
-            self.context.ClearRenderTargetView(rtvs[0].as_ref().unwrap(), &[0.0, 0.0, 0.0, FAR_DISTANCE_PT]);
-            self.context.ClearDepthStencilView(Some(&self.targets.depth_view), D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0, 1.0, 0);
-            self.context.OMSetDepthStencilState(&self.depth_enabled, 0);
-            self.context.IASetInputLayout(&self.input_layout);
-            self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.VSSetShader(&self.shaders.scene_vs, None);
-
-            self.write_object_constants(None, srgb_hex("0f0e0d"), [state.lift as f32, 0.0, 0.0, 0.0]);
-            self.draw_mesh(&self.surface, &self.shaders.surface_ps, None);
-
-            self.write_object_constants(Some(state.lift), srgb_hex("1a1816"), [0.0; 4]);
-            self.draw_mesh_group(&self.window, &self.shaders.edge_ps, 1);
-
-            self.write_object_constants(
-                Some(state.lift),
-                [1.0, 1.0, 1.0],
-                [state.subpixel as f32, state.glass_sheen as f32, 0.0, 0.0],
-            );
-            let frame_srv = self.twin.as_ref().map_or(self.placeholder.srv.clone(), |t| t.srv.clone());
-            let views = [Some(frame_srv)];
-            self.context.PSSetShaderResources(0, Some(&views));
-            let samplers = [Some(self.aniso_sampler.clone())];
-            self.context.PSSetSamplers(0, Some(&samplers));
-            self.draw_mesh_group(&self.window, &self.shaders.window_ps, 0);
-
-            if self.msaa > 1 {
-                self.context.ResolveSubresource(
-                    &self.targets.scene.texture,
-                    0,
-                    &self.targets.scene_msaa.texture,
-                    0,
-                    DXGI_FORMAT_R16G16B16A16_FLOAT,
-                );
-            } else {
-                self.context.CopyResource(&self.targets.scene.texture, &self.targets.scene_msaa.texture);
-            }
-        }
-
+        let mut post = Post {
+            gpu: &self.gpu,
+            commands,
+            pipelines: &self.pipelines,
+            uniforms: &mut self.uniforms,
+            taps: &self.taps,
+            sampler: self.linear_sampler,
+        };
+        let (t, shaders) = (&self.targets, &self.shaders);
+        let (width, height) = (self.width as f32, self.height as f32);
+        let texel = |image: &Image| [1.0 / image.width as f32, 1.0 / image.height as f32];
         let focus = state.focus_distance as f32;
         let focal_mm = state.camera.focal_length as f32;
         let focal_pt = (state.camera.focal_length / MM_PER_PT) as f32;
         let aperture = state.blur as f32;
         let px_per_mm = (self.width as f64 / SENSOR_WIDTH_MM) as f32;
         let max_coc = (MAX_BLUR_FRACT * self.height as f64) as f32;
-        let mut coc = [0.0f32; 16];
-        coc[0] = focus;
-        coc[1] = focal_pt;
-        coc[2] = focal_mm;
-        coc[3] = aperture;
-        coc[4] = px_per_mm;
-        coc[5] = max_coc;
+        let lens = [focus, focal_pt, focal_mm, aperture, px_per_mm, max_coc, 1.0 / width, 1.0 / height];
 
-        self.run_post(
-            self.shaders.coc_ps.clone(),
-            self.targets.coc.clone(),
-            &[self.targets.scene.srv.clone()],
-            self.post_cb.clone(),
-            coc,
-        )?;
-        let mut depth = [0.0f32; 16];
-        depth[0] = focus;
-        if visualizations {
-            self.run_post(
-                self.shaders.depth_viz_ps.clone(),
-                self.targets.depth_viz.clone(),
-                &[self.targets.scene.srv.clone()],
-                self.post_cb.clone(),
-                depth,
-            )?;
-            self.run_post(
-                self.shaders.coc_viz_ps.clone(),
-                self.targets.coc_viz.clone(),
-                &[self.targets.coc.srv.clone()],
-                self.post_cb.clone(),
-                [0.0; 16],
-            )?;
-        }
-
-        let mut dof = coc;
-        dof[6] = 1.0 / self.width as f32;
-        dof[7] = 1.0 / self.height as f32;
-        self.run_post_taps(
-            self.targets.dof.clone(),
-            self.targets.scene.srv.clone().unwrap(),
-            dof,
-        )?;
-
-        let mut bloom = [0.0f32; 16];
-        bloom[0] = 1.0 / self.width as f32;
-        bloom[1] = 1.0 / self.height as f32;
-        bloom[2] = 1.0;
-        bloom[3] = 0.5;
-        self.run_post(
-            self.shaders.bloom_prefilter_ps.clone(),
-            self.targets.bloom_quarter.clone(),
-            &[self.targets.dof.srv.clone()],
-            self.post_cb.clone(),
-            bloom,
-        )?;
-
-        let mut down = [0.0f32; 16];
-        down[0] = 1.0 / self.targets.bloom_quarter.width as f32;
-        down[1] = 1.0 / self.targets.bloom_quarter.height as f32;
-        self.run_post(
-            self.shaders.bloom_down_ps.clone(),
-            self.targets.bloom_eighth.clone(),
-            &[self.targets.bloom_quarter.srv.clone()],
-            self.post_cb.clone(),
-            down,
-        )?;
-        down[0] = 1.0 / self.targets.bloom_eighth.width as f32;
-        down[1] = 1.0 / self.targets.bloom_eighth.height as f32;
-        self.run_post(
-            self.shaders.bloom_down_ps.clone(),
-            self.targets.bloom_sixteenth.clone(),
-            &[self.targets.bloom_eighth.srv.clone()],
-            self.post_cb.clone(),
-            down,
-        )?;
-        down[0] = 1.0 / self.targets.bloom_sixteenth.width as f32;
-        down[1] = 1.0 / self.targets.bloom_sixteenth.height as f32;
-        self.run_post2(
-            self.shaders.bloom_up_ps.clone(),
-            self.targets.bloom_eighth_up.clone(),
-            self.targets.bloom_sixteenth.srv.clone().unwrap(),
-            self.targets.bloom_eighth.srv.clone().unwrap(),
-            down,
-        )?;
-        down[0] = 1.0 / self.targets.bloom_eighth.width as f32;
-        down[1] = 1.0 / self.targets.bloom_eighth.height as f32;
-        self.run_post2(
-            self.shaders.bloom_up_ps.clone(),
-            self.targets.bloom_out.clone(),
-            self.targets.bloom_eighth_up.srv.clone().unwrap(),
-            self.targets.bloom_quarter.srv.clone().unwrap(),
-            down,
-        )?;
-
-        let mut final_values = [0.0f32; 16];
-        final_values[0] = self.width as f32;
-        final_values[1] = self.height as f32;
-        final_values[2] = state.exposure as f32;
-        final_values[3] = state.bloom as f32;
-        final_values[4] = state.shoulder as f32;
-        final_values[5] = state.vignette as f32;
-        final_values[6] = state.grain as f32;
-        final_values[7] = state.fade as f32;
-        final_values[8] = state.frame as f32;
-        self.run_post3(
-            self.shaders.final_ps.clone(),
-            self.targets.final_u8.clone(),
-            self.targets.dof.srv.clone().unwrap(),
-            self.targets.bloom_out.srv.clone().unwrap(),
-            self.titles.srv.clone(),
-            final_values,
-        )?;
-        Ok(())
-    }
-
-    unsafe fn set_viewport(&self, width: u32, height: u32) {
-        let viewport = D3D11_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: width as f32,
-            Height: height as f32,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        unsafe { self.context.RSSetViewports(Some(&[viewport])) };
-    }
-
-    unsafe fn bind_mesh(&self, mesh: &Mesh) {
-        let stride = size_of::<Vertex>() as u32;
-        let offset = 0u32;
-        let buffers = [Some(mesh.vertices.clone())];
-        unsafe {
-            self.context.IASetVertexBuffers(0, 1, Some(buffers.as_ptr()), Some(&stride), Some(&offset));
-            self.context.IASetIndexBuffer(&mesh.indices, DXGI_FORMAT_R32_UINT, 0);
-        }
-    }
-
-    unsafe fn draw_mesh(&self, mesh: &Mesh, pixel_shader: &ID3D11PixelShader, _group: Option<usize>) {
-        unsafe {
-            self.bind_mesh(mesh);
-            self.context.PSSetShader(pixel_shader, None);
-            self.context.DrawIndexed(mesh.index_count, 0, 0);
-        }
-    }
-
-    unsafe fn draw_mesh_group(&self, mesh: &Mesh, pixel_shader: &ID3D11PixelShader, group: usize) {
-        let group = self.window_geometry().groups[group];
-        unsafe {
-            self.bind_mesh(mesh);
-            self.context.PSSetShader(pixel_shader, None);
-            self.context.DrawIndexed(group.count, group.start, 0);
-        }
-    }
-
-    fn run_post_taps(&self, target: Target, input: ID3D11ShaderResourceView, values: [f32; 16]) -> Result<(), StageError> {
-        unsafe {
-            self.context.UpdateSubresource(&self.post_cb, 0, None, values.as_ptr() as _, 0, 0);
-            let pixel = self.shaders.dof_ps.clone();
-            self.begin_post(&target, &pixel)?;
-            let views = [Some(input)];
-            self.context.PSSetShaderResources(0, Some(&views));
-            let constants = [Some(self.post_cb.clone()), Some(self.taps_cb.clone())];
-            self.context.PSSetConstantBuffers(0, Some(&constants));
-            self.context.Draw(3, 0);
-        }
-        Ok(())
-    }
-
-    fn run_post(&self, pixel: ID3D11PixelShader, target: Target, inputs: &[Option<ID3D11ShaderResourceView>], cb: ID3D11Buffer, values: [f32; 16]) -> Result<(), StageError> {
-        unsafe {
-            self.context.UpdateSubresource(&cb, 0, None, values.as_ptr() as _, 0, 0);
-            self.begin_post(&target, &pixel)?;
-            self.context.PSSetShaderResources(0, Some(inputs));
-            let constants = [Some(cb)];
-            self.context.PSSetConstantBuffers(0, Some(&constants));
-            self.context.Draw(3, 0);
-        }
-        Ok(())
-    }
-
-    fn run_post2(&self, pixel: ID3D11PixelShader, target: Target, a: ID3D11ShaderResourceView, b: ID3D11ShaderResourceView, values: [f32; 16]) -> Result<(), StageError> {
-        self.run_post(pixel, target, &[Some(a), Some(b)], self.post_cb.clone(), values)
-    }
-
-    fn run_post3(&self, pixel: ID3D11PixelShader, target: Target, a: ID3D11ShaderResourceView, b: ID3D11ShaderResourceView, c: ID3D11ShaderResourceView, values: [f32; 16]) -> Result<(), StageError> {
-        self.run_post(pixel, target, &[Some(a), Some(b), Some(c)], self.post_cb.clone(), values)
-    }
-
-    unsafe fn begin_post(&self, target: &Target, pixel: &ID3D11PixelShader) -> Result<(), StageError> {
-        let rtvs = [target.rtv.clone()];
-        let samplers = [Some(self.linear_sampler.clone())];
-        unsafe {
-            self.set_viewport(target.width, target.height);
-            self.context.OMSetRenderTargets(Some(&rtvs), Option::<&ID3D11DepthStencilView>::None);
-            self.context.OMSetDepthStencilState(&self.depth_disabled, 0);
-            self.context.IASetInputLayout(Option::<&ID3D11InputLayout>::None);
-            self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.context.VSSetShader(&self.shaders.pass_vs, None);
-            self.context.PSSetShader(pixel, None);
-            self.context.PSSetSamplers(0, Some(&samplers));
-        }
-        Ok(())
-    }
-
-    fn readback_u8(&self) -> Result<Vec<u8>, StageError> {
-        unsafe {
-            self.context.CopyResource(&self.targets.readback, &self.targets.final_u8.texture);
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(
-                &self.targets.readback,
-                0,
-                D3D11_MAP_READ,
-                0,
-                Some(&mut mapped),
-            )?;
-            let width_bytes = self.width as usize * 4;
-            let mut out = vec![0u8; width_bytes * self.height as usize];
-            let src = mapped.pData as *const u8;
-            for y in 0..self.height as usize {
-                let src_row = src.add(y * mapped.RowPitch as usize);
-                let dst_row = out.as_mut_ptr().add(y * width_bytes);
-                std::ptr::copy_nonoverlapping(src_row, dst_row, width_bytes);
+        match pass {
+            Pass::Scene => {}
+            Pass::Depth => post.run(shaders.depth_viz, &t.depth_viz, &[&t.scene], &[focus])?,
+            Pass::Coc => {
+                post.run(shaders.coc, &t.coc, &[&t.scene], &lens)?;
+                post.run(shaders.coc_viz, &t.coc_viz, &[&t.coc], &[])?;
             }
-            self.context.Unmap(&self.targets.readback, 0);
-            Ok(out)
+            Pass::Dof | Pass::Bloom | Pass::Final => post.run(shaders.dof, &t.dof, &[&t.scene], &lens)?,
         }
+        if matches!(pass, Pass::Bloom | Pass::Final) {
+            let [x, y] = texel(&t.dof);
+            post.run(shaders.bloom_prefilter, &t.bloom_quarter, &[&t.dof], &[x, y, 1.0, 0.5])?;
+            post.run(shaders.bloom_down, &t.bloom_eighth, &[&t.bloom_quarter], &texel(&t.bloom_quarter))?;
+            post.run(shaders.bloom_down, &t.bloom_sixteenth, &[&t.bloom_eighth], &texel(&t.bloom_eighth))?;
+            post.run(shaders.bloom_up, &t.bloom_eighth_up, &[&t.bloom_sixteenth, &t.bloom_eighth], &texel(&t.bloom_sixteenth))?;
+            post.run(shaders.bloom_up, &t.bloom_out, &[&t.bloom_eighth_up, &t.bloom_quarter], &texel(&t.bloom_eighth))?;
+        }
+        let shown = match pass {
+            Pass::Scene => &t.scene,
+            Pass::Depth => &t.depth_viz,
+            Pass::Coc => &t.coc_viz,
+            Pass::Dof => &t.dof,
+            Pass::Bloom => &t.bloom_out,
+            Pass::Final => &t.final_u8,
+        };
+        if pass == Pass::Final {
+            let grade = [
+                width,
+                height,
+                state.exposure as f32,
+                state.bloom as f32,
+                state.shoulder as f32,
+                state.vignette as f32,
+                state.grain as f32,
+                state.fade as f32,
+                state.frame as f32,
+            ];
+            post.run(shaders.final_grade, &t.final_u8, &[&t.dof, &t.bloom_out, &self.titles], &grade)?;
+        } else {
+            post.run(shaders.copy, &t.final_u8, &[shown], &[])?;
+        }
+
+        use vk::ImageLayout as L;
+        self.gpu.transition(commands, &t.final_u8, 0..1, L::SHADER_READ_ONLY_OPTIMAL, L::TRANSFER_SRC_OPTIMAL);
+        let copy = vk::BufferImageCopy::default()
+            .image_subresource(t.final_u8.layers(0))
+            .image_extent(vk::Extent3D { width: self.width, height: self.height, depth: 1 });
+        let to_host = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+            .dst_access_mask(vk::AccessFlags2::HOST_READ)];
+        unsafe {
+            let device = &self.gpu.device;
+            device.cmd_copy_image_to_buffer(commands, t.final_u8.image, L::TRANSFER_SRC_OPTIMAL, self.readback.buffer, &[copy]);
+            device.cmd_pipeline_barrier2(commands, &vk::DependencyInfo::default().memory_barriers(&to_host));
+        }
+        Ok(())
+    }
+
+    /// Surface, window rim and window cap into the scene target.
+    fn record_scene(&mut self, commands: vk::CommandBuffer, state: &StageState) -> Result<(), StageError> {
+        use vk::ImageLayout as L;
+        let device = &self.gpu.device;
+        let t = &self.targets;
+        let drawn = t.scene_msaa.as_ref().unwrap_or(&t.scene);
+        self.gpu.transition(commands, drawn, 0..1, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
+        self.gpu.transition(commands, &t.depth, 0..1, L::UNDEFINED, L::DEPTH_ATTACHMENT_OPTIMAL);
+        let mut color = vk::RenderingAttachmentInfo::default()
+            .image_view(drawn.view)
+            .image_layout(L::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, FAR_DISTANCE_PT] } });
+        if t.scene_msaa.is_some() {
+            self.gpu.transition(commands, &t.scene, 0..1, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
+            color = color
+                .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                .resolve_mode(vk::ResolveModeFlags::AVERAGE)
+                .resolve_image_view(t.scene.view)
+                .resolve_image_layout(L::COLOR_ATTACHMENT_OPTIMAL);
+        }
+        let colors = [color];
+        let depth = vk::RenderingAttachmentInfo::default()
+            .image_view(t.depth.view)
+            .image_layout(L::DEPTH_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } });
+
+        let scene = self.uniforms.push(&scene_constants(state, self.width, self.height));
+        let surface = object_constants(None, srgb_hex("0f0e0d"), [state.lift as f32, 0.0, 0.0, 0.0]);
+        let edge = object_constants(Some(state.lift), srgb_hex("1a1816"), [0.0; 4]);
+        let window = object_constants(Some(state.lift), [1.0; 3], [state.subpixel as f32, state.glass_sheen as f32, 0.0, 0.0]);
+        let twin = self.twin.as_ref().unwrap_or(&self.placeholder);
+        let [cap, rim] = self.window_geometry.groups;
+        let whole = GeometryGroup { start: 0, count: (self.surface.indices.size / size_of::<u32>()) as u32, material_index: 0 };
+        let draws = [
+            (self.shaders.surface, &self.surface, whole, surface),
+            (self.shaders.edge, &self.window, rim, edge),
+            (self.shaders.window, &self.window, cap, window),
+        ];
+        begin(&self.gpu, commands, (self.width, self.height), &colors, Some(&depth));
+        for (pipeline, mesh, group, object) in draws {
+            let object = self.uniforms.push(&object);
+            // Only the window's cap reads the texture.
+            let set = self.pipelines.set(&[scene, object], &[twin.view], self.aniso_sampler)?;
+            unsafe {
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                device.cmd_bind_descriptor_sets(commands, vk::PipelineBindPoint::GRAPHICS, self.pipelines.layout, 0, &[set], &[]);
+                device.cmd_bind_vertex_buffers(commands, 0, &[mesh.vertices.buffer], &[0]);
+                device.cmd_bind_index_buffer(commands, mesh.indices.buffer, 0, vk::IndexType::UINT32);
+                device.cmd_draw_indexed(commands, group.count, 1, group.start, 0, 0);
+            }
+        }
+        unsafe { device.cmd_end_rendering(commands) };
+        self.gpu.transition(commands, &t.scene, 0..1, L::COLOR_ATTACHMENT_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
+        Ok(())
     }
 }
 
-struct ShaderSet {
-    scene_vs: ID3D11VertexShader,
-    scene_vs_source: ID3DBlob,
-    surface_ps: ID3D11PixelShader,
-    edge_ps: ID3D11PixelShader,
-    window_ps: ID3D11PixelShader,
-    pass_vs: ID3D11VertexShader,
-    coc_ps: ID3D11PixelShader,
-    depth_viz_ps: ID3D11PixelShader,
-    coc_viz_ps: ID3D11PixelShader,
-    dof_ps: ID3D11PixelShader,
-    bloom_prefilter_ps: ID3D11PixelShader,
-    bloom_down_ps: ID3D11PixelShader,
-    bloom_up_ps: ID3D11PixelShader,
-    final_ps: ID3D11PixelShader,
-    copy_ps: ID3D11PixelShader,
+/// Start drawing into attachments of `size`. World space is Y-up and so is the projection,
+/// but Vulkan's clip space is Y-down, so the viewport is flipped: the top row comes first,
+/// and every shader sees the same coordinates it did under Direct3D.
+fn begin(gpu: &Gpu, commands: vk::CommandBuffer, (width, height): (u32, u32), colors: &[vk::RenderingAttachmentInfo], depth: Option<&vk::RenderingAttachmentInfo>) {
+    let area = vk::Rect2D { offset: vk::Offset2D::default(), extent: vk::Extent2D { width, height } };
+    let mut info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(colors);
+    if let Some(depth) = depth {
+        info = info.depth_attachment(depth);
+    }
+    let viewport = vk::Viewport { x: 0.0, y: height as f32, width: width as f32, height: -(height as f32), min_depth: 0.0, max_depth: 1.0 };
+    unsafe {
+        gpu.device.cmd_begin_rendering(commands, &info);
+        gpu.device.cmd_set_viewport(commands, 0, &[viewport]);
+        gpu.device.cmd_set_scissor(commands, 0, &[area]);
+    }
 }
 
-fn compile_shaders(device: &ID3D11Device, taps: usize) -> Result<ShaderSet, StageError> {
-    let scene_vs_blob = compile_shader(shaders::SCENE_VERTEX, "main", "vs_4_0", "scene vertex")?;
-    let pass_vs_blob = compile_shader(shaders::PASS_VERTEX, "main", "vs_4_0", "pass vertex")?;
-    let make_vs = |blob: &ID3DBlob| -> Result<ID3D11VertexShader, StageError> {
-        let mut shader = None;
-        unsafe { device.CreateVertexShader(blob_bytes(blob), Option::<&ID3D11ClassLinkage>::None, Some(&mut shader))? };
-        shader.ok_or_else(|| StageError("no vertex shader".into()))
+/// Records fullscreen passes: each draws one target from finished ones.
+struct Post<'a> {
+    gpu: &'a Gpu,
+    commands: vk::CommandBuffer,
+    pipelines: &'a Pipelines,
+    uniforms: &'a mut Uniforms,
+    taps: &'a Buffer,
+    sampler: vk::Sampler,
+}
+
+impl Post<'_> {
+    fn run(&mut self, pipeline: vk::Pipeline, target: &Image, inputs: &[&Image], values: &[f32]) -> Result<(), StageError> {
+        use vk::ImageLayout as L;
+        let mut constants = [0.0f32; 16];
+        constants[..values.len()].copy_from_slice(values);
+        let constants = self.uniforms.push(&constants);
+        let views: Vec<_> = inputs.iter().map(|i| i.view).collect();
+        // Only depth of field reads the taps.
+        let set = self.pipelines.set(&[constants, block(self.taps, 0, self.taps.size)], &views, self.sampler)?;
+        self.gpu.transition(self.commands, target, 0..1, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
+        let colors = [vk::RenderingAttachmentInfo::default()
+            .image_view(target.view)
+            .image_layout(L::COLOR_ATTACHMENT_OPTIMAL)
+            .load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .store_op(vk::AttachmentStoreOp::STORE)];
+        begin(self.gpu, self.commands, (target.width, target.height), &colors, None);
+        unsafe {
+            let device = &self.gpu.device;
+            device.cmd_bind_pipeline(self.commands, vk::PipelineBindPoint::GRAPHICS, pipeline);
+            device.cmd_bind_descriptor_sets(self.commands, vk::PipelineBindPoint::GRAPHICS, self.pipelines.layout, 0, &[set], &[]);
+            device.cmd_draw(self.commands, 3, 1, 0, 0);
+            device.cmd_end_rendering(self.commands);
+        }
+        self.gpu.transition(self.commands, target, 0..1, L::COLOR_ATTACHMENT_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
+        Ok(())
+    }
+}
+
+/// The depth-of-field spiral, in the room `TAPS_FULL` taps take.
+fn tap_values(taps: usize) -> Vec<f32> {
+    let mut data = vec![0.0f32; TAPS_FULL * 4];
+    for i in 0..taps {
+        let (x, y) = math::golden_tap(i, taps);
+        data[i * 4] = x as f32;
+        // Texture v grows downward; the GL tap spiral's y grows upward.
+        data[i * 4 + 1] = -(y as f32);
+        data[i * 4 + 2] = (x * x + y * y).sqrt() as f32;
+    }
+    data
+}
+
+fn scene_constants(state: &StageState, width: u32, height: u32) -> [f32; 44] {
+    let aspect = width as f64 / height as f64;
+    let (view, projection) = lens::shader_matrices(&state.camera, aspect, state.lift);
+    let lens_position = lens::pose_position(&state.camera);
+    let mut values = [0.0f32; 44];
+    values[..16].copy_from_slice(&view);
+    values[16..32].copy_from_slice(&projection);
+    values[32] = (state.light_centre.0 - 720.0) as f32;
+    values[33] = (state.light_centre.1 - 450.0) as f32;
+    values[34] = state.light_sigma as f32;
+    values[36] = state.light_edge as f32;
+    values[37] = state.light_peak as f32;
+    values[40] = lens_position[0] as f32;
+    values[41] = lens_position[1] as f32;
+    values[42] = lens_position[2] as f32;
+    values
+}
+
+fn object_constants(lift: Option<f64>, color: [f32; 3], params: [f32; 4]) -> [f32; 24] {
+    let mut values = [0.0f32; 24];
+    // Row-vector translation matrix. The window vertices already extrude downward from y=0.
+    values[0] = 1.0;
+    values[5] = 1.0;
+    values[10] = 1.0;
+    values[15] = 1.0;
+    if let Some(lift) = lift {
+        values[13] = lift as f32;
+    }
+    values[16..19].copy_from_slice(&color);
+    values[19] = 1.0;
+    values[20..24].copy_from_slice(&params);
+    values
+}
+
+fn create_shaders(pipelines: &mut Pipelines, taps: usize, samples: vk::SampleCountFlags) -> Result<Shaders, StageError> {
+    let mut scene = |label, fragment: &[u8]| {
+        pipelines.pipeline(&PipelineSpec { label, vertex: spv!("scene.vert"), fragment, target: HALF, scene: Some((DEPTH, samples)), constant: None })
     };
-    let make_ps = |source: &str, label: &str| -> Result<ID3D11PixelShader, StageError> {
-        let blob = compile_shader(source, "main", "ps_4_0", label)?;
-        let mut shader = None;
-        unsafe { device.CreatePixelShader(blob_bytes(&blob), Option::<&ID3D11ClassLinkage>::None, Some(&mut shader))? };
-        shader.ok_or_else(|| StageError("no pixel shader".into()))
+    let surface = scene("surface", spv!("surface.frag"))?;
+    let edge = scene("edge", spv!("edge.frag"))?;
+    let window = scene("window", spv!("window.frag"))?;
+    let mut post = |label, fragment: &[u8], target, constant| {
+        pipelines.pipeline(&PipelineSpec { label, vertex: spv!("post.vert"), fragment, target, scene: None, constant })
     };
-    let scene_prefix = format!("{}{}", shaders::SCENE_UNIFORMS, shaders::LIGHT_POOL);
-    let post_prefix = shaders::POST_VERTEX_INPUT;
-    let dof_source = format!(
-        "#define TAPS {}\n{}{}{}",
-        taps,
-        post_prefix,
-        shaders::DOF_UNIFORMS,
-        shaders::DOF_PIXEL
-    );
-    Ok(ShaderSet {
-        scene_vs: make_vs(&scene_vs_blob)?,
-        scene_vs_source: scene_vs_blob,
-        surface_ps: make_ps(&format!("{}{}", scene_prefix, shaders::SURFACE_PIXEL), "surface")?,
-        edge_ps: make_ps(&format!("{}{}", scene_prefix, shaders::EDGE_PIXEL), "edge")?,
-        window_ps: make_ps(&format!("{}{}", scene_prefix, shaders::WINDOW_PIXEL), "window")?,
-        pass_vs: make_vs(&pass_vs_blob)?,
-        coc_ps: make_ps(&format!("{}{}{}", post_prefix, shaders::COC_UNIFORMS, shaders::COC_PIXEL), "coc")?,
-        depth_viz_ps: make_ps(&format!("{}{}", post_prefix, shaders::DEPTH_VIZ_PIXEL), "depth viz")?,
-        coc_viz_ps: make_ps(&format!("{}{}", post_prefix, shaders::COC_VIZ_PIXEL), "coc viz")?,
-        dof_ps: make_ps(&dof_source, "depth of field")?,
-        bloom_prefilter_ps: make_ps(&format!("{}{}", post_prefix, shaders::BLOOM_PREFILTER_PIXEL), "bloom prefilter")?,
-        bloom_down_ps: make_ps(&format!("{}{}{}", post_prefix, shaders::BLUR9, shaders::BLOOM_DOWN_PIXEL), "bloom down")?,
-        bloom_up_ps: make_ps(&format!("{}{}{}", post_prefix, shaders::BLUR9, shaders::BLOOM_UP_PIXEL), "bloom up")?,
-        final_ps: make_ps(&format!("{}{}", post_prefix, shaders::FINAL_PIXEL), "final")?,
-        copy_ps: make_ps(&format!("{}{}", post_prefix, shaders::COPY_PIXEL), "copy")?,
+    Ok(Shaders {
+        surface,
+        edge,
+        window,
+        coc: post("coc", spv!("coc.frag"), HALF, None)?,
+        depth_viz: post("depth viz", spv!("depth_viz.frag"), HALF, None)?,
+        coc_viz: post("coc viz", spv!("coc_viz.frag"), HALF, None)?,
+        dof: post("depth of field", spv!("dof.frag"), HALF, Some(taps as u32))?,
+        bloom_prefilter: post("bloom prefilter", spv!("bloom_prefilter.frag"), HALF, None)?,
+        bloom_down: post("bloom down", spv!("bloom_down.frag"), HALF, None)?,
+        bloom_up: post("bloom up", spv!("bloom_up.frag"), HALF, None)?,
+        final_grade: post("final", spv!("final.frag"), BYTES, None)?,
+        copy: post("copy", spv!("copy.frag"), BYTES, None)?,
     })
 }
 
-fn create_input_layout(device: &ID3D11Device, shader: &ID3DBlob) -> Result<ID3D11InputLayout, StageError> {
-    static POSITION: &[u8] = b"POSITION\0";
-    static NORMAL: &[u8] = b"NORMAL\0";
-    static TEXCOORD: &[u8] = b"TEXCOORD\0";
-    let elements = [
-        D3D11_INPUT_ELEMENT_DESC {
-            SemanticName: PCSTR(POSITION.as_ptr()),
-            SemanticIndex: 0,
-            Format: DXGI_FORMAT_R32G32B32_FLOAT,
-            InputSlot: 0,
-            AlignedByteOffset: 0,
-            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-            InstanceDataStepRate: 0,
-        },
-        D3D11_INPUT_ELEMENT_DESC {
-            SemanticName: PCSTR(NORMAL.as_ptr()),
-            SemanticIndex: 0,
-            Format: DXGI_FORMAT_R32G32B32_FLOAT,
-            InputSlot: 0,
-            AlignedByteOffset: 12,
-            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-            InstanceDataStepRate: 0,
-        },
-        D3D11_INPUT_ELEMENT_DESC {
-            SemanticName: PCSTR(TEXCOORD.as_ptr()),
-            SemanticIndex: 0,
-            Format: DXGI_FORMAT_R32G32_FLOAT,
-            InputSlot: 0,
-            AlignedByteOffset: 24,
-            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-            InstanceDataStepRate: 0,
-        },
-    ];
-    let mut layout = None;
-    unsafe { device.CreateInputLayout(&elements, blob_bytes(shader), Some(&mut layout))? };
-    layout.ok_or_else(|| StageError("no input layout".into()))
-}
-
-fn create_buffer(device: &ID3D11Device, bytes: usize, bind: D3D11_BIND_FLAG, data: Option<(*const core::ffi::c_void, usize)>) -> Result<ID3D11Buffer, StageError> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: bytes as u32,
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: bind.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let initial = data.map(|(ptr, _)| D3D11_SUBRESOURCE_DATA {
-        pSysMem: ptr,
-        SysMemPitch: 0,
-        SysMemSlicePitch: 0,
-    });
-    let mut buffer = None;
-    unsafe { device.CreateBuffer(&desc, initial.as_ref().map(|x| x as *const _), Some(&mut buffer))? };
-    buffer.ok_or_else(|| StageError("buffer creation returned no buffer".into()))
-}
-
-fn create_constant_buffer(device: &ID3D11Device, bytes: usize) -> Result<ID3D11Buffer, StageError> {
-    create_buffer(device, align16(bytes), D3D11_BIND_CONSTANT_BUFFER, None)
-}
-
-fn create_mesh(device: &ID3D11Device, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh, StageError> {
-    let vertices_buffer = create_buffer(
-        device,
-        std::mem::size_of_val(vertices),
-        D3D11_BIND_VERTEX_BUFFER,
-        Some((vertices.as_ptr() as _, vertices.len())),
-    )?;
-    let indices_buffer = create_buffer(
-        device,
-        std::mem::size_of_val(indices),
-        D3D11_BIND_INDEX_BUFFER,
-        Some((indices.as_ptr() as _, indices.len())),
-    )?;
+fn create_mesh(gpu: &Arc<Gpu>, vertices: &[Vertex], indices: &[u32]) -> Result<Mesh, StageError> {
     Ok(Mesh {
-        vertices: vertices_buffer,
-        indices: indices_buffer,
-        index_count: indices.len() as u32,
+        vertices: Buffer::with_data(gpu, vertices, vk::BufferUsageFlags::VERTEX_BUFFER)?,
+        indices: Buffer::with_data(gpu, indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
     })
 }
 
-fn create_render_target(device: &ID3D11Device, width: u32, height: u32, format: DXGI_FORMAT, samples: u32, rtv: bool, srv: bool) -> Result<Target, StageError> {
-    let mut bind = 0;
-    if rtv { bind |= D3D11_BIND_RENDER_TARGET.0 as u32; }
-    if srv { bind |= D3D11_BIND_SHADER_RESOURCE.0 as u32; }
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: samples, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: bind,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
+fn create_targets(gpu: &Arc<Gpu>, width: u32, height: u32, samples: vk::SampleCountFlags) -> Result<Targets, StageError> {
+    use vk::ImageUsageFlags as Usage;
+    let one = vk::SampleCountFlags::TYPE_1;
+    // A target `1/part` of the size, which later passes sample.
+    let part = |part: u32| {
+        Image::new(gpu, (width.div_ceil(part), height.div_ceil(part)), 1, HALF, one, Usage::COLOR_ATTACHMENT | Usage::SAMPLED)
     };
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-    let texture = texture.ok_or_else(|| StageError("texture creation returned no texture".into()))?;
-    let rtv_view = if rtv {
-        let mut view = None;
-        unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut view))? };
-        Some(view.ok_or_else(|| StageError("no render target view".into()))?)
-    } else { None };
-    let srv_view = if srv {
-        let mut view = None;
-        unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view))? };
-        Some(view.ok_or_else(|| StageError("no shader resource view".into()))?)
-    } else { None };
-    Ok(Target { texture, srv: srv_view, rtv: rtv_view, width, height })
-}
-
-fn create_targets(device: &ID3D11Device, width: u32, height: u32, msaa: u32) -> Result<Targets, StageError> {
-    let half = DXGI_FORMAT_R16G16B16A16_FLOAT;
-    let u8 = DXGI_FORMAT_R8G8B8A8_UNORM;
-    let q = (width.div_ceil(4).max(1), height.div_ceil(4).max(1));
-    let e = (width.div_ceil(8).max(1), height.div_ceil(8).max(1));
-    let s = (width.div_ceil(16).max(1), height.div_ceil(16).max(1));
-    let scene_msaa = create_render_target(device, width, height, half, msaa, true, msaa == 1)?;
-    let scene = if msaa == 1 {
-        // The single-sample scene target is both rendered and resolved by copying; keep a
-        // separate shader-readable texture so the rest of the pipeline has one shape.
-        create_render_target(device, width, height, half, 1, false, true)?
-    } else {
-        create_render_target(device, width, height, half, 1, false, true)?
-    };
-    let readback_desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: u8,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_STAGING,
-        BindFlags: 0,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        MiscFlags: 0,
-    };
-    let depth_desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: msaa, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut depth_texture = None;
-    unsafe { device.CreateTexture2D(&depth_desc, None, Some(&mut depth_texture))? };
-    let depth_texture = depth_texture.ok_or_else(|| StageError("no depth texture".into()))?;
-    let mut depth_view = None;
-    unsafe { device.CreateDepthStencilView(&depth_texture, None, Some(&mut depth_view))? };
-    let mut readback = None;
-    unsafe { device.CreateTexture2D(&readback_desc, None, Some(&mut readback))? };
+    let size = (width, height);
     Ok(Targets {
-        scene_msaa,
-        scene,
-        coc: create_render_target(device, width, height, half, 1, true, true)?,
-        depth_viz: create_render_target(device, width, height, half, 1, true, true)?,
-        coc_viz: create_render_target(device, width, height, half, 1, true, true)?,
-        dof: create_render_target(device, width, height, half, 1, true, true)?,
-        bloom_quarter: create_render_target(device, q.0, q.1, half, 1, true, true)?,
-        bloom_eighth: create_render_target(device, e.0, e.1, half, 1, true, true)?,
-        bloom_sixteenth: create_render_target(device, s.0, s.1, half, 1, true, true)?,
-        bloom_eighth_up: create_render_target(device, e.0, e.1, half, 1, true, true)?,
-        bloom_out: create_render_target(device, q.0, q.1, half, 1, true, true)?,
-        final_u8: create_render_target(device, width, height, u8, 1, true, true)?,
-        depth_view: depth_view.ok_or_else(|| StageError("no depth view".into()))?,
-        readback: readback.ok_or_else(|| StageError("no readback texture".into()))?,
+        scene_msaa: (samples != one).then(|| Image::new(gpu, size, 1, HALF, samples, Usage::COLOR_ATTACHMENT)).transpose()?,
+        depth: Image::new(gpu, size, 1, DEPTH, samples, Usage::DEPTH_STENCIL_ATTACHMENT)?,
+        scene: part(1)?,
+        coc: part(1)?,
+        depth_viz: part(1)?,
+        coc_viz: part(1)?,
+        dof: part(1)?,
+        bloom_quarter: part(4)?,
+        bloom_eighth: part(8)?,
+        bloom_sixteenth: part(16)?,
+        bloom_eighth_up: part(8)?,
+        bloom_out: part(4)?,
+        final_u8: Image::new(gpu, size, 1, BYTES, one, Usage::COLOR_ATTACHMENT | Usage::SAMPLED | Usage::TRANSFER_SRC)?,
     })
-}
-
-fn create_depth_state(device: &ID3D11Device, enable: bool) -> Result<ID3D11DepthStencilState, StageError> {
-    let desc = D3D11_DEPTH_STENCIL_DESC {
-        DepthEnable: enable.into(),
-        DepthWriteMask: if enable { D3D11_DEPTH_WRITE_MASK_ALL } else { D3D11_DEPTH_WRITE_MASK_ZERO },
-        DepthFunc: D3D11_COMPARISON_LESS,
-        StencilEnable: false.into(),
-        StencilReadMask: 0,
-        StencilWriteMask: 0,
-        FrontFace: D3D11_DEPTH_STENCILOP_DESC::default(),
-        BackFace: D3D11_DEPTH_STENCILOP_DESC::default(),
-    };
-    let mut state = None;
-    unsafe { device.CreateDepthStencilState(&desc, Some(&mut state))? };
-    state.ok_or_else(|| StageError("no depth state".into()))
-}
-
-fn create_rasterizer(device: &ID3D11Device) -> Result<ID3D11RasterizerState, StageError> {
-    let desc = D3D11_RASTERIZER_DESC {
-        FillMode: D3D11_FILL_SOLID,
-        CullMode: D3D11_CULL_NONE,
-        FrontCounterClockwise: false.into(),
-        DepthBias: 0,
-        DepthBiasClamp: 0.0,
-        SlopeScaledDepthBias: 0.0,
-        DepthClipEnable: true.into(),
-        ScissorEnable: false.into(),
-        MultisampleEnable: true.into(),
-        AntialiasedLineEnable: false.into(),
-    };
-    let mut state = None;
-    unsafe { device.CreateRasterizerState(&desc, Some(&mut state))? };
-    state.ok_or_else(|| StageError("no rasterizer state".into()))
-}
-
-fn create_sampler(device: &ID3D11Device, anisotropic: bool) -> Result<ID3D11SamplerState, StageError> {
-    let desc = D3D11_SAMPLER_DESC {
-        Filter: if anisotropic { D3D11_FILTER_ANISOTROPIC } else { D3D11_FILTER_MIN_MAG_MIP_LINEAR },
-        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
-        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
-        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-        MipLODBias: 0.0,
-        MaxAnisotropy: if anisotropic { 8 } else { 1 },
-        ComparisonFunc: D3D11_COMPARISON_NEVER,
-        BorderColor: [0.0; 4],
-        MinLOD: 0.0,
-        MaxLOD: f32::MAX,
-    };
-    let mut sampler = None;
-    unsafe { device.CreateSamplerState(&desc, Some(&mut sampler))? };
-    sampler.ok_or_else(|| StageError("no sampler".into()))
-}
-
-fn create_placeholder(device: &ID3D11Device) -> Result<Texture, StageError> {
-    let pixel = [12u8, 11, 10, 255];
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: 1,
-        Height: 1,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let initial = D3D11_SUBRESOURCE_DATA {
-        pSysMem: pixel.as_ptr() as _,
-        SysMemPitch: 4,
-        SysMemSlicePitch: 4,
-    };
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(&desc, Some(&initial), Some(&mut texture))? };
-    let texture = texture.ok_or_else(|| StageError("no placeholder texture".into()))?;
-    let mut srv = None;
-    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv))? };
-    Ok(Texture { texture, srv: srv.ok_or_else(|| StageError("no placeholder srv".into()))?, width: 1, height: 1 })
-}
-
-fn create_twin_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<Texture, StageError> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 0,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
-    };
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-    let texture = texture.ok_or_else(|| StageError("no twin texture".into()))?;
-    let mut srv = None;
-    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv))? };
-    Ok(Texture { texture, srv: srv.ok_or_else(|| StageError("no twin srv".into()))?, width, height })
-}
-
-fn create_titles_texture(device: &ID3D11Device, width: u32, height: u32) -> Result<Texture, StageError> {
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let mut texture = None;
-    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
-    let texture = texture.ok_or_else(|| StageError("no titles texture".into()))?;
-    let mut srv = None;
-    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv))? };
-    Ok(Texture { texture, srv: srv.ok_or_else(|| StageError("no titles srv".into()))?, width, height })
 }

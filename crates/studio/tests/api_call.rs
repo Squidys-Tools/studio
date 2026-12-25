@@ -387,17 +387,17 @@ fn every_job_method_says_what_its_command_prints() {
         ),
         (
             &["render", "copy-play.film.json", "f", "--size", "64x36", "--to", "0.1",
-              "--warp", "--taps", "8", "--twin", "copies/play.html"],
+              "--software", "--taps", "8", "--twin", "copies/play.html"],
             "render.start",
             json!({"film": "copy-play.film.json", "out": "f", "size": [64, 36], "to": 0.1,
-                   "warp": true, "taps": 8, "twin": "copies/play.html"}),
+                   "software": true, "taps": 8, "twin": "copies/play.html"}),
         ),
         (
             &["render", "copy-play.film.json", "v.mp4", "--size", "64x36", "--to", "0.1",
-              "--warp", "--taps", "8"],
+              "--software", "--taps", "8"],
             "render.start",
             json!({"film": "copy-play.film.json", "out": "v.mp4", "size": [64, 36],
-                   "to": 0.1, "warp": true, "taps": 8}),
+                   "to": 0.1, "software": true, "taps": 8}),
         ),
         (
             &["sound", "copy-play.film.json", "s.wav"],
@@ -418,7 +418,7 @@ fn every_job_method_says_what_its_command_prints() {
     let (code, v) = call(
         dir,
         "render.start",
-        json!({"film": "copy-play.film.json", "out": "odd.mp4", "size": [63, 36], "warp": true}),
+        json!({"film": "copy-play.film.json", "out": "odd.mp4", "size": [63, 36], "software": true}),
     );
     assert_eq!(code, 1, "{v}");
     assert_eq!(v["message"], "H.264 needs an even width and height, not 63x36");

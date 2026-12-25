@@ -93,6 +93,7 @@ name = "api"
 version = "0.0.1"
 dependencies = [
  "film",
+ "libc",
  "schemars",
  "serde",
  "serde_json",
@@ -121,6 +122,15 @@ name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+
+[[package]]
+name = "ash"
+version = "0.38.0+1.3.281"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+dependencies = [
+ "libloading",
+]
 
 [[package]]
 name = "atomic-waker"
@@ -2760,10 +2770,10 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "stage"
 version = "0.0.1"
 dependencies = [
+ "ash",
  "film",
  "png",
  "serde_json",
- "windows",
 ]
 
 [[package]]
@@ -2846,6 +2856,7 @@ dependencies = [
  "film",
  "foldhash",
  "image",
+ "parley",
  "peniko",
  "png",
  "rayon",
