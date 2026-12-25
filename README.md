@@ -80,18 +80,15 @@ Not yet ported or started (see `docs/port-plan.md`):
 
 Known gaps and follow-ups:
 
-- `render.start` mixes sound for the whole film even when rendering a short slice, which dominates short renders.
-- The chosen graphics adapter is not logged anywhere.
 - Copy layer filtering does not propagate into subdocuments.
 - Transparent ProRes and playback in video editors are untested; UNC/remote pipe rejection is untested; pipe clients do not authenticate the server.
 - Blitz gaps are catalogued in `docs/renderer.md` (filters and backdrop-filters render nothing, among others).
 
 ## Known flaky tests
 
-- `crates/api/tests/jobs.rs::a_failing_job_ends_with_job_failed` — racy: `job.failed` can be emitted before the job status update.
 - `crates/film/tests/cli.rs::a_shift_op_moves_what_the_shift_command_moves_and_says_what_reads_t_once` — temp-directory/PID-reuse flake.
 
-Both pass on rerun. They are real flakes in the tests, not in what they test.
+It passes on rerun. The flake is in the test, not in what it tests.
 
 ## Branches
 

@@ -48,6 +48,21 @@ fn number(v: &Value) -> f64 {
         .unwrap()
 }
 
+/// The sound of `path` as interleaved stereo samples.
+fn samples(path: &std::path::Path) -> Vec<f32> {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:a", "-f", "f32le", "-ac", "2", "-ar", "48000", "-"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
+    out.stdout
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
 #[test]
 fn tiny_mov_is_prores_4444_with_bt709_sound() {
     if !on_path("ffmpeg") || !on_path("ffprobe") {
@@ -161,4 +176,15 @@ fn tiny_mov_is_prores_4444_with_bt709_sound() {
     assert_eq!(audio["sample_rate"], "48000");
     assert_eq!(audio["channels"], 2);
     assert_eq!(audio["bits_per_sample"], 24);
+
+    // The video sounds as `studio sound` mixes the film, mixer defaults and reverb too.
+    let wav = dir.join("tiny.wav");
+    sound::cli::bounce(&film, "tiny", &wav, None).unwrap();
+    let (video, bounced) = (samples(&out), samples(&wav));
+    assert_eq!(video.len(), 12000 * 2);
+    let worst = video
+        .iter()
+        .zip(&bounced)
+        .fold(0.0f32, |worst, (a, b)| worst.max((a - b).abs()));
+    assert!(worst < 1e-5, "differs from `studio sound` by {worst}");
 }

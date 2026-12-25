@@ -4,6 +4,7 @@ use crate::dsp::{
 use crate::params::VoicedStem;
 use crate::prng::{create_prng, hash_seed};
 use film::eval::CueOut;
+use std::ops::Range;
 
 // Transient voices for the film's cues, in pure arithmetic. Each hit renders into the stem
 // at its cue time; per-hit variation comes from a PRNG seeded by the hit index.
@@ -225,6 +226,33 @@ fn voice_swell(hit: &Hit, pitch: f64) -> Channels {
     pan_mono(out, (random.next() - 0.5) * 0.12)
 }
 
+/// Mixes the voices of `hits` into the `window` of a film-long stem. A voice that began
+/// before the window contributes what is left of it.
+fn place_hits(
+    hits: Vec<Hit>,
+    voice: impl Fn(&Hit) -> Channels,
+    duration: f64,
+    sample_rate: u32,
+    window: Range<usize>,
+) -> Channels {
+    let total = (duration * sample_rate as f64).ceil() as usize;
+    let (start, end) = (window.start.min(total), window.end.min(total));
+    let mut stereo = vec![vec![0.0; end - start], vec![0.0; end - start]];
+    for hit in hits {
+        let at = (hit.at * sample_rate as f64).round() as usize;
+        if at >= end {
+            continue;
+        }
+        let mut samples = voice(&hit);
+        let skip = start.saturating_sub(at);
+        for channel in &mut samples {
+            channel.drain(..skip.min(channel.len()));
+        }
+        mix_into(&mut stereo, &samples, 1.0, at.saturating_sub(start));
+    }
+    stereo
+}
+
 /// Renders one cue stem in pure arithmetic: every hit of its voice at its film time.
 pub fn render_cue_stem(
     track: VoicedStem,
@@ -233,23 +261,26 @@ pub fn render_cue_stem(
     film_id: &str,
     sample_rate: u32,
 ) -> Channels {
-    let frames = (duration * sample_rate as f64).ceil() as usize;
-    let mut stereo = vec![vec![0.0; frames], vec![0.0; frames]];
-    for hit in schedule_cues(cues, duration, film_id, track) {
-        let voice = match track {
-            VoicedStem::Ticks => voice_tick(&hit),
-            VoicedStem::Keys => voice_key(&hit),
-            VoicedStem::Ink => voice_ink(&hit),
-            _ => continue,
-        };
-        mix_into(
-            &mut stereo,
-            &voice,
-            1.0,
-            (hit.at * sample_rate as f64).round() as usize,
-        );
-    }
-    stereo
+    render_cue_window(track, cues, duration, film_id, sample_rate, 0..usize::MAX)
+}
+
+/// The samples of a cue stem in `window`.
+pub(crate) fn render_cue_window(
+    track: VoicedStem,
+    cues: &[CueOut],
+    duration: f64,
+    film_id: &str,
+    sample_rate: u32,
+    window: Range<usize>,
+) -> Channels {
+    let voice: fn(&Hit) -> Channels = match track {
+        VoicedStem::Ticks => voice_tick,
+        VoicedStem::Keys => voice_key,
+        VoicedStem::Ink => voice_ink,
+        _ => |_| vec![Vec::new()],
+    };
+    let hits = schedule_cues(cues, duration, film_id, track);
+    place_hits(hits, voice, duration, sample_rate, window)
 }
 
 /// The swell stem's cue hits: root and resolve voices mixed over the continuous bed.
@@ -260,15 +291,19 @@ pub fn render_swell_cues(
     pitch: f64,
     sample_rate: u32,
 ) -> Channels {
-    let frames = (duration * sample_rate as f64).ceil() as usize;
-    let mut stereo = vec![vec![0.0; frames], vec![0.0; frames]];
-    for hit in schedule_cues(cues, duration, film_id, VoicedStem::Swell) {
-        mix_into(
-            &mut stereo,
-            &voice_swell(&hit, pitch),
-            1.0,
-            (hit.at * sample_rate as f64).round() as usize,
-        );
-    }
-    stereo
+    render_swell_cue_window(cues, duration, film_id, pitch, sample_rate, 0..usize::MAX)
+}
+
+/// The samples of the swell's cue hits in `window`.
+pub(crate) fn render_swell_cue_window(
+    cues: &[CueOut],
+    duration: f64,
+    film_id: &str,
+    pitch: f64,
+    sample_rate: u32,
+    window: Range<usize>,
+) -> Channels {
+    let hits = schedule_cues(cues, duration, film_id, VoicedStem::Swell);
+    let voice = |hit: &Hit| voice_swell(hit, pitch);
+    place_hits(hits, voice, duration, sample_rate, window)
 }
