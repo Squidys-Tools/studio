@@ -40,6 +40,10 @@ cargo test --release --workspace --offline --locked # the full suite, once at th
 
 If `rustc` fails with `STATUS_DLL_INIT_FAILED`, rerun it; that is a transient Windows failure.
 
+GitHub Actions runs the full suite on Windows for every pull request and every push to `main`
+(`.github/workflows/test.yml`). The runners have no GPU, so this covers the software
+rasterizer (WARP) only; check hardware GPU output on a real machine.
+
 Render the inkling trailer film (the copy fixtures are the stand-in app):
 
 ```sh
