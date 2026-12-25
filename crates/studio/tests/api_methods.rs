@@ -237,9 +237,8 @@ fn stage_frame_tracks_twin_asset_changes() {
     assert_eq!(first["reused"], false, "{first}");
     assert_eq!(ok(&s, "stage.frame", params.clone())["reused"], true);
 
-    let css = std::fs::read_to_string(dir.join("copies/imported.css"))
-        .unwrap()
-        .replace("rgb(200,0,0)", "rgb(0,160,0)");
+    // The whole page, as the swatch covers less than a pixel of this small frame.
+    let css = "html, body { background: rgb(0,160,0) !important; }";
     write_stamped(&dir.join("copies/imported.css"), css.as_bytes(), 10);
     let changed = ok(&s, "stage.frame", params);
     assert_eq!(changed["reused"], false, "{changed}");

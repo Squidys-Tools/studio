@@ -266,9 +266,27 @@ impl Drop for Encoder {
         if self.finished {
             return;
         }
+        // `ffmpeg` can be a launcher, as Chocolatey's and Scoop's are: killing it alone would
+        // leave the real one writing the file. Its children go first, while it still runs.
+        #[cfg(windows)]
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.out);
+        // Windows won't remove a file until the process that had it open is fully gone, which
+        // can be a moment after it was killed.
+        for _ in 0..100 {
+            match std::fs::remove_file(&self.out) {
+                Err(e) if cfg!(windows) && e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => break,
+            }
+        }
     }
 }
 

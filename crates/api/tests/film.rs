@@ -181,6 +181,9 @@ fn a_film_changed_on_disk_is_parsed_again_and_announced() {
     );
     // The watcher finds changes without a request.
     s.watch_films(std::time::Duration::from_millis(20));
+    // A tick later than the last edit: this one is the same length, and Windows' file times
+    // can be 16 ms apart.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     std::fs::write(&path, text).unwrap();
     assert_eq!(
         a.next()["params"],
