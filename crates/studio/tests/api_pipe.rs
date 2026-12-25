@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
+#[cfg(unix)]
+use tokio::net::UnixStream as Conn;
+#[cfg(windows)]
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient as Conn};
 
 const STUDIO: &str = env!("CARGO_BIN_EXE_studio");
 
@@ -51,25 +54,35 @@ fn write_frames(dir: &Path, n: u8, shift: u8) {
 }
 
 struct Client {
-    lines: tokio::io::Lines<tokio::io::BufReader<ReadHalf<NamedPipeClient>>>,
-    write: WriteHalf<NamedPipeClient>,
+    lines: tokio::io::Lines<tokio::io::BufReader<ReadHalf<Conn>>>,
+    write: WriteHalf<Conn>,
     next_id: u64,
+}
+
+#[cfg(unix)]
+async fn open(pipe: &str) -> Conn {
+    Conn::connect(pipe).await.unwrap_or_else(|e| panic!("{pipe}: {e}"))
+}
+
+#[cfg(windows)]
+async fn open(pipe: &str) -> Conn {
+    // The server makes the next pipe instance just after each connect; wait for it.
+    let mut tries = 0;
+    loop {
+        match ClientOptions::new().open(pipe) {
+            Ok(c) => return c,
+            Err(e) if e.raw_os_error() == Some(231) && tries < 100 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("{pipe}: {e}"),
+        }
+    }
 }
 
 impl Client {
     async fn connect(pipe: &str) -> Client {
-        // The server makes the next pipe instance just after each connect; wait for it.
-        let mut tries = 0;
-        let conn = loop {
-            match ClientOptions::new().open(pipe) {
-                Ok(c) => break c,
-                Err(e) if e.raw_os_error() == Some(231) && tries < 100 => {
-                    tries += 1;
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Err(e) => panic!("{pipe}: {e}"),
-            }
-        };
+        let conn = open(pipe).await;
         let (read, write) = tokio::io::split(conn);
         Client {
             lines: tokio::io::BufReader::new(read).lines(),
@@ -166,7 +179,7 @@ async fn serve_two_clients_over_a_pipe() {
     BufReader::new(server.0.stdout.take().unwrap())
         .read_line(&mut first)
         .unwrap();
-    let pipe = format!(r"\\.\pipe\{name}");
+    let pipe = api::serve::pipe_path(Some(&name));
     assert_eq!(first.trim_end(), pipe);
 
     let mut a = Client::connect(&pipe).await;
@@ -351,7 +364,7 @@ fn stdio_serves_one_client_and_ends_with_stdin() {
     BufReader::new(server.0.stderr.take().unwrap())
         .read_line(&mut first)
         .unwrap();
-    assert_eq!(first.trim_end(), format!(r"\\.\pipe\{name}"));
+    assert_eq!(first.trim_end(), api::serve::pipe_path(Some(&name)));
     let mut stdin = server.0.stdin.take().unwrap();
     writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"jobs.list"}}"#).unwrap();
     writeln!(stdin, r#"{{"jsonrpc":"2.0","method":"jobs.list"}}"#).unwrap();
