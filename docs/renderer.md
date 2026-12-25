@@ -27,6 +27,10 @@ Our fork rounds by the same edge rule in device px (`taffy::round_layout_to_devi
 
 `fixtures/renderer/subpixel-layout.html` renders pixel-identical to Electron 45 at device scale factor 2, and `subpixel-text.html` puts glyph ink on the same rows and quarter-pixel columns. `boxes_snap_to_device_pixels` and `text_paints_from_sub_pixel_layout` in `crates/studio/tests/renderer.rs` hold both. Anchor boxes in `boxes.json` still report the unrounded layout, as `getBoundingClientRect` does (see `docs/copy-format.md`).
 
+## Fonts
+
+A copy's `@font-face` fonts render the same everywhere. For the fonts it names from the system, Windows uses its own. On Linux, `crates/studio/src/fonts.rs` stands in open fonts with the same advance widths, so text breaks and boxes land alike: Liberation Sans, Serif and Mono for Arial, Times New Roman and Courier New, and Selawik for Segoe UI. `sans-serif`, `serif`, `monospace` and `system-ui` map to those whatever the machine has installed. The glyph shapes differ slightly, and `monospace` is Consolas on Windows, which has no open twin, so its text is wider on Linux. Score a copy against a Windows reference on Windows.
+
 ## Scores
 
 `bun tools/reference/score.ts <states> <out>` renders each captured state and runs `studio twin diff`. Image regions tolerate a 2 px shift, because the remaining image error is sub-pixel placement and resampling, not wrong content. With the patches above:

@@ -29,6 +29,12 @@ jobs:
       - name: Install ffmpeg
         run: choco install ffmpeg --yes --no-progress
 
+      # The runner has no GPU and no Vulkan. The path goes last, so its gcc stays the one used.
+      - name: Install a software Vulkan driver
+        run: |
+          ./tools/lavapipe.ps1
+          "PATH=$env:PATH;C:\msys64\ucrt64\bin" >> $env:GITHUB_ENV
+
       - name: Show tool versions
         shell: bash
         run: |
@@ -37,6 +43,33 @@ jobs:
           gcc --version
           ffmpeg -version
           ffprobe -version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release --workspace --locked --no-fail-fast
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install a software Vulkan driver, ffmpeg and the shader compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 ffmpeg glslang-tools
+
+      - name: Check that the compiled shaders match their source
+        run: |
+          crates/stage/shaders/build.sh
+          git diff --exit-code -- crates/stage/shaders/spv
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc -vV
 
       - uses: Swatinem/rust-cache@v2
 
