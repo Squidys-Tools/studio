@@ -19,6 +19,7 @@ foldhash = "0.2"
 sound = { path = "../sound" }
 stage = { path = "../stage" }
 image = { version = "0.25", default-features = false, features = ["png"] }
+parley = { version = "0.14", default-features = false }
 peniko = "0.6.0"
 png = "0.18"
 rayon = "1"

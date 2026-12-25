@@ -105,6 +105,7 @@ pub(crate) fn load_document(input: &Path, width: u32, height: u32, scale: f32) -
             base_url: Some(base),
             net_provider: Some(net),
             viewport: Some(Viewport::new(pw, ph, scale, ColorScheme::Light)),
+            font_ctx: crate::fonts::context(),
             ..Default::default()
         },
     );

@@ -1072,16 +1072,18 @@ fn text_paints_from_sub_pixel_layout() {
     // Measured in Electron 45 at device scale factor 2: the ink starts at rows 6, 7, 7 and 8 for
     // tops of 0, 0.25, 0.5 and 0.75px, and lefts of 0.25 and 0.75px move it by 0.5 and 1.5 device
     // px. Layout rounded to whole CSS px gives rows 6, 6, 8, 8 and moves of 0 and 2.
+    // Off Windows, Liberation Sans stands in for Arial; its capitals are one row shorter here.
+    let short = u32::from(!cfg!(windows));
     let r = fixture_at("subpixel-text.html", 260, 60, 2.0);
     let tops: Vec<u32> = [0, 120, 240, 360]
         .iter()
         .map(|&x| ink(&r, x, 0).0)
         .collect();
-    assert_eq!(tops, [6, 7, 7, 8]);
+    assert_eq!(tops, [6, 7, 7, 8].map(|row| row + short));
     let (_, rest) = ink(&r, 0, 60);
     for (x0, moved) in [(120, 0.5), (240, 1.5)] {
         let (top, x) = ink(&r, x0, 60);
-        assert_eq!(top, 6);
+        assert_eq!(top, 6 + short);
         assert!(
             (x - rest - moved).abs() < 0.1,
             "ink at left {x0} moved {} device px",
