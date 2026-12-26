@@ -20,13 +20,13 @@ The source is `tools/studio/` in the inkling repo: about 32.6k lines of TypeScri
 
 ## UI decision
 
-The UI is Odin on D3D11, running as a separate process that talks only to the command API. Reasons:
-- It shares the film renderer's D3D11 device and textures directly.
+The UI is Odin on Vulkan, running as a separate process that talks only to the command API. Reasons:
+- It can take the film renderer's images directly: Vulkan shares memory between processes on Windows and Linux.
 - It compiles fast.
 - The process boundary keeps the API complete for agents.
 
 Other options and why not:
-- **HTML/CSS on Blitz:** wgpu, which Blitz's GPU renderer uses, has no D3D11 backend, and Blitz is unproven as an interactive editor.
+- **HTML/CSS on Blitz:** Blitz is unproven as an interactive editor.
 - **GPUI:** pre-1.0 and hard to embed an outside texture in.
 
 Odin types are generated from the API schema. The current React studio's screens are captured as references, and `studio twin diff` holds each Odin screen to them; design values come from inkling's token file, not retyped.
@@ -42,4 +42,4 @@ Odin types are generated from the API schema. The current React studio's screens
 
 ## Tests worth carrying
 
-The pure-math tests port as written, as Rust tests: `post/math`, `stage/lens`, the film timeline, the sound DSP (11 files), and the UI math. The manual Electron checks are replaced by golden-image tests of the D3D11 passes.
+The pure-math tests port as written, as Rust tests: `post/math`, `stage/lens`, the film timeline, the sound DSP (11 files), and the UI math. The manual Electron checks are replaced by golden-image tests of the stage passes.

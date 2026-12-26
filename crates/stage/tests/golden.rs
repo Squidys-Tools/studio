@@ -1,4 +1,4 @@
-//! WARP golden-image tests. Set `STUDIO_UPDATE_STAGE_GOLDENS=1` and run
+//! Software-rendered golden-image tests. Set `STUDIO_UPDATE_STAGE_GOLDENS=1` and run
 //! `cargo test --release -p stage --test golden` to regenerate `fixtures/stage/*.png`.
 
 use film::{Anchors, Film, FPS, state_at};
@@ -56,10 +56,10 @@ fn compare(name: &str, got: &[u8], width: u32, height: u32) {
 }
 
 #[test]
-fn inkling_frames_and_passes_match_warp_goldens() {
+fn inkling_frames_and_passes_match_goldens() {
     std::fs::create_dir_all(fixture_root()).unwrap();
     let (w, h) = (96, 54);
-    let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 1, warp: true }).unwrap();
+    let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 1, software: true }).unwrap();
     let film = film();
     for t in [0.0, 6.0, 20.0, 33.0] {
         let got = render_at(&mut stage, &film, t, Pass::Final);
@@ -78,7 +78,7 @@ fn inkling_frames_and_passes_match_warp_goldens() {
 #[test]
 fn inkling_title_and_focus_invariants() {
     let (w, h) = (96, 54);
-    let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 1, warp: true }).unwrap();
+    let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 1, software: true }).unwrap();
     let film = film();
     let params = film.resolve_params(&BTreeMap::new()).unwrap();
     let mut title_time = None;

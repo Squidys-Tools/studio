@@ -281,7 +281,7 @@ struct StageKey {
     height: u32,
     taps: usize,
     msaa: u32,
-    warp: bool,
+    software: bool,
 }
 
 #[derive(Default)]
@@ -289,10 +289,10 @@ struct StageSlot {
     stage: Option<stage::Stage>,
 }
 
-/// The session's stages, by (width, height, taps, msaa, warp). A D3D11 device may move
-/// between threads, but its immediate context is not thread-safe, so every stage has a
-/// mutex: one caller at a time, on whatever thread that caller is. Each stage holds a
-/// device, shaders and render targets, so only the last `STAGES` used are kept.
+/// The session's stages, by (width, height, taps, msaa, software). A stage may move between
+/// threads but renders one frame at a time, so each has a mutex: one caller at a time, on
+/// whatever thread that caller is. Each stage holds a device, shaders and render targets,
+/// so only the last `STAGES` used are kept.
 #[derive(Default)]
 pub struct Stages {
     slots: Mutex<VecDeque<(StageKey, Arc<Mutex<StageSlot>>)>>,
@@ -312,10 +312,10 @@ impl Stages {
     /// mid-pass and the next call makes a new one.
     pub(crate) fn with<T>(
         &self,
-        (width, height, taps, msaa, warp): (u32, u32, usize, u32, bool),
+        (width, height, taps, msaa, software): (u32, u32, usize, u32, bool),
         f: impl FnOnce(&mut stage::Stage) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
-        let key = StageKey { width, height, taps, msaa, warp };
+        let key = StageKey { width, height, taps, msaa, software };
         let (slot, evicted) = {
             let mut slots = self.slots.lock().unwrap();
             let slot = match slots.iter().position(|(k, _)| *k == key) {
@@ -337,7 +337,7 @@ impl Stages {
         let out = catch_unwind(AssertUnwindSafe(|| -> Result<T, Failure> {
             if slot.stage.is_none() {
                 slot.stage = Some(
-                    stage::Stage::new(width, height, stage::Options { taps, msaa, warp })
+                    stage::Stage::new(width, height, stage::Options { taps, msaa, software })
                         .map_err(|e| Failure::new(e.to_string()))?,
                 );
                 self.creations.fetch_add(1, Ordering::SeqCst);
@@ -541,9 +541,9 @@ pub struct StageFrameParams {
     /// Depth-of-field taps, 1 to 256 (the default).
     #[serde(default)]
     pub taps: Option<usize>,
-    /// Render on WARP, the software rasterizer, instead of the GPU.
+    /// Render on the CPU, with a software Vulkan driver, instead of the GPU.
     #[serde(default)]
-    pub warp: bool,
+    pub software: bool,
     /// Film params to set, by name, as `--param name=value`.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
@@ -600,7 +600,7 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
                 key.str("");
             }
         };
-        key.str(p.pass.as_deref().unwrap_or("final")).num(taps as f64).num(f64::from(u8::from(p.warp)));
+        key.str(p.pass.as_deref().unwrap_or("final")).num(taps as f64).num(f64::from(u8::from(p.software)));
         for (name, value) in &p.params {
             key.str(name).num(*value);
         }
@@ -633,11 +633,11 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
         audio: None,
         silent: true,
         taps,
-        warp: p.warp,
+        software: p.software,
         pass,
         params: p.params.clone(),
     };
-    let stage_key = (width, height, taps, render::STAGE_MSAA, p.warp);
+    let stage_key = (width, height, taps, render::STAGE_MSAA, p.software);
     let stages = session.extra::<Stages>();
     let mut loaded_assets = None;
     match &twin {

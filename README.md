@@ -1,16 +1,16 @@
 # studio
 
-A standalone, agent-first film studio. A Rust core renders HTML/CSS **copies** of app UI with its own Blitz fork, films them through a D3D11 3D stage (camera, depth of field, bloom, titles), mixes deterministic synthesized sound, and exposes everything as JSON commands over a Windows named pipe so agents and a future UI drive the same API. It is a Rust port of inkling's TypeScript `tools/studio` (see `docs/port-plan.md`).
+A standalone, agent-first film studio. A Rust core renders HTML/CSS **copies** of app UI with its own Blitz fork, films them through a Vulkan 3D stage (camera, depth of field, bloom, titles), mixes deterministic synthesized sound, and exposes everything as JSON commands over a local pipe or socket so agents and a future UI drive the same API. It is a Rust port of inkling's TypeScript `tools/studio` (see `docs/port-plan.md`).
 
-Windows only. There is no upstream remote project; this repository is the whole thing.
+It runs on Windows and Linux. There is no upstream remote project; this repository is the whole thing.
 
 ## Layout
 
 - `crates/film` — the film core: films as one JSON file, the timeline, expressions, `film` CLI.
 - `crates/sound` — the deterministic sound core: synthesized cues, mixer, reverb, mastering, R128 loudness, `studio sound`.
-- `crates/stage` — the D3D11 film renderer: 3D scene, lens, post passes.
+- `crates/stage` — the Vulkan film renderer: 3D scene, lens, post passes.
 - `crates/studio` — the studio binary: copy rendering, playback, render/copy/sound CLI commands, the API method handlers.
-- `crates/api` — the command API transport: `studio serve` (named pipe + stdio), `studio call`, JSON-RPC framing, jobs.
+- `crates/api` — the command API transport: `studio serve` (named pipe or Unix socket, + stdio), `studio call`, JSON-RPC framing, jobs.
 - `copies/` — HTML/CSS copies of app UI (currently the inkling copy). The demo pictures in
   `copies/inkling/assets/image-*` are plain gray placeholders: the originals were
   third-party images cached from the web by inkling's demo seed and are not licensed for
@@ -25,9 +25,12 @@ Windows only. There is no upstream remote project; this repository is the whole 
 
 ## Requirements
 
-- **Windows**, because the stage renders through D3D11 and the API listens on a Windows named pipe. The film and sound cores are platform-independent Rust in principle but have only ever run on Windows.
-- **Rust, GNU toolchain**: `stable-x86_64-pc-windows-gnu`. Never the MSVC toolchain. Verified with rustc 1.100.1; 1.99.1 also worked. The toolchain is not pinned in the repo, so check `rustup show active-toolchain` before long builds: if it changed under you, a full rebuild follows.
+- **Windows or Linux**, x86_64.
+- **On Linux, the fontconfig and OpenSSL headers** (`apt install pkg-config libfontconfig1-dev libssl-dev`).
+- **A Vulkan 1.3 driver.** Any current graphics driver has one. The tests and `--software` render on the CPU instead, with Mesa's lavapipe: on Ubuntu, `apt install mesa-vulkan-drivers`; on Windows, install [MSYS2](https://www.msys2.org), run `tools/lavapipe.ps1`, and put the folder it names first on PATH.
+- **Rust.** On Windows the GNU toolchain, `stable-x86_64-pc-windows-gnu`, never MSVC; on Linux, stable. Verified with rustc 1.100.1; 1.99.1 also worked. The toolchain is not pinned in the repo, so check `rustup show active-toolchain` before long builds: if it changed under you, a full rebuild follows.
 - **ffmpeg and ffprobe on PATH** for video output and its tests.
+- **glslangValidator** (`apt install glslang-tools`), only to edit a shader: run `crates/stage/shaders/build.sh` and commit what it writes.
 - Not needed for normal work, only for regenerating reference material: **bun** and **electron** (`package.json`, run `npm install`/`bun install` first; `node_modules` is not committed), and a checkout of the **inkling** app (which is not in this repository). The reference trailer video and its frames are not in the repo either; scoring against them is only possible where they exist locally.
 
 ## Build, test, render
@@ -40,9 +43,9 @@ cargo test --release --workspace --offline --locked # the full suite, once at th
 
 If `rustc` fails with `STATUS_DLL_INIT_FAILED`, rerun it; that is a transient Windows failure.
 
-GitHub Actions runs the full suite on Windows for every pull request and every push to `main`
-(`.github/workflows/test.yml`). The runners have no GPU, so this covers the software
-rasterizer (WARP) only; check hardware GPU output on a real machine.
+GitHub Actions runs the full suite on Windows and Linux for every pull request and every push to `main`
+(`.github/workflows/test.yml`). The runners have no GPU, so this covers
+software Vulkan only; check hardware GPU output on a real machine.
 
 Render the inkling trailer film (the copy fixtures are the stand-in app):
 
@@ -57,7 +60,7 @@ target/release/film show fixtures/film/inkling.film.json
 Drive the API:
 
 ```sh
-target/release/studio serve                # long-lived, pipe \\.\pipe\studio
+target/release/studio serve                # long-lived, on \\.\pipe\studio or $XDG_RUNTIME_DIR/studio.sock
 target/release/studio call film.look '{"film":"fixtures/film/inkling.film.json","t":12.5}'
 target/release/studio api methods
 ```
@@ -67,15 +70,15 @@ target/release/studio api methods
 Everything below is merged on `main` and covered by tests; the full suite last passed at 177 tests, 0 failures, 1 ignored (a manual timing measurement).
 
 - Film core, film CLI, copy rendering with layers and anchors, copy playback with a scripted twin clock, animated elements, sub-pixel layout.
-- The D3D11 stage with depth of field, bloom, grade and titles; hardware GPU output matches the software rasterizer closely and deterministic.
+- The Vulkan stage with depth of field, bloom, grade and titles. It replaced a D3D11 one and is held to the same reference images; it has not yet been checked on a hardware GPU.
 - Sound core that nulls against inkling's real browser engine at -78 dB on the full trailer print; ProRes `.mov` output verified end to end.
-- The command API: pipe + stdio transport, jobs with progress and cancel, `film.*`, `copy.frame`, `stage.frame`, `copy.sequence`, `render.start`, `sound.bounce`, `twin.score`. Frame caches invalidate when a copy's CSS, images or fonts change. Interactive `stage.frame` calls reuse a cached stage (about 4x faster on the software rasterizer, 10x on hardware). The pipe is locked to the user who started the server.
+- The command API: pipe or socket + stdio transport, jobs with progress and cancel, `film.*`, `copy.frame`, `stage.frame`, `copy.sequence`, `render.start`, `sound.bounce`, `twin.score`. Frame caches invalidate when a copy's CSS, images or fonts change. Interactive `stage.frame` calls reuse a cached stage (about 4x faster on the software rasterizer, 10x on hardware). The pipe or socket is locked to the user who started the server.
 - Copy-vs-reference parity for the inkling trailer: the copy-fix wave brought the whole-video `twin score` mean from 2.41 to 2.32 (see the wave notes in `docs/work-log/` for what the score means and what was fixed).
 
 Not yet ported or started (see `docs/port-plan.md`):
 
 - **The Odin UI does not exist yet.** The API is designed for it but no UI code has been written.
-- Shared D3D11 textures between server and UI, live playback, Odin client codegen from `studio api schema`.
+- Shared Vulkan images between server and UI, live playback, Odin client codegen from `studio api schema`.
 - The manifest/source-hash frame cache from inkling's studio.
 
 Known gaps and follow-ups:

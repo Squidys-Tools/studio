@@ -1,4 +1,4 @@
-//! `studio render`: offline film rendering through the D3D11 stage and ffmpeg.
+//! `studio render`: offline film rendering through the stage and ffmpeg.
 
 use film::{Anchors, Film, FPS, script_at, state_at};
 use stage::{Options, Pass, Stage, StageState};
@@ -24,7 +24,8 @@ pub struct RenderArgs {
     /// Video without a sound track.
     pub silent: bool,
     pub taps: usize,
-    pub warp: bool,
+    /// Render on the CPU, with a software Vulkan driver.
+    pub software: bool,
     pub pass: Pass,
     pub params: BTreeMap<String, f64>,
 }
@@ -53,7 +54,7 @@ pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
     } else {
         args.extend(["-map".into(), "0:v:0".into()]);
     }
-    // D3D readback is already top-row-first, so unlike WebGL this chain has no vflip.
+    // The stage's frames are already top-row-first, so unlike WebGL this chain has no vflip.
     args.extend(["-vf".into(), "scale=out_color_matrix=bt709".into()]);
     if plan.prores {
         args.extend([
@@ -90,7 +91,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
     let mut out = RenderArgs {
         film: args[0].clone().into(), out: args[1].clone().into(), from: 0.0, to: None, at: None,
         size: (3840, 2160), twin: None, audio: None, silent: false, taps: stage::math::TAPS_FULL,
-        warp: false, pass: Pass::Final, params: BTreeMap::new(),
+        software: false, pass: Pass::Final, params: BTreeMap::new(),
     };
     let mut i = 2;
     while i < args.len() {
@@ -113,7 +114,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
             "--twin" => out.twin = Some(value(flag)?.into()),
             "--audio" => out.audio = Some(value(flag)?.into()),
             "--taps" => out.taps = value(flag)?.parse().map_err(|_| "--taps must be a number")?,
-            "--warp" => out.warp = true,
+            "--software" => out.software = true,
             "--silent" => out.silent = true,
             "--pass" => out.pass = Pass::parse(&value(flag)?).ok_or("unknown --pass")?,
             "--param" => {
@@ -265,9 +266,27 @@ impl Drop for Encoder {
         if self.finished {
             return;
         }
+        // `ffmpeg` can be a launcher, as Chocolatey's and Scoop's are: killing it alone would
+        // leave the real one writing the file. Its children go first, while it still runs.
+        #[cfg(windows)]
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &self.child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.out);
+        // Windows won't remove a file until the process that had it open is fully gone, which
+        // can be a moment after it was killed.
+        for _ in 0..100 {
+            match std::fs::remove_file(&self.out) {
+                Err(e) if cfg!(windows) && e.kind() != std::io::ErrorKind::NotFound => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                _ => break,
+            }
+        }
     }
 }
 
@@ -368,7 +387,7 @@ fn render_film_inner<'t>(
     let stage = match stage {
         Some(stage) => stage,
         None => owned.insert(
-            Stage::new(width, height, Options { taps: args.taps, msaa: STAGE_MSAA, warp: args.warp })
+            Stage::new(width, height, Options { taps: args.taps, msaa: STAGE_MSAA, software: args.software })
                 .map_err(|e| e.to_string())?,
         ),
     };

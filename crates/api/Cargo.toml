@@ -10,7 +10,12 @@ schemars = { version = "1.2", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1.42", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_NetManagement", "Win32_Storage_FileSystem"] }

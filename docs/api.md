@@ -10,13 +10,13 @@ studio call <method> [<params> | @file.json | -] [--root <dir>] [--text]
 studio api methods | schema
 ```
 
-- `studio serve` is a long-lived process with one session. It listens on the Windows named pipe `\\.\pipe\studio` (or `\\.\pipe\<name>`) and prints the pipe name on its first line. Several clients may connect at once. With `--stdio` it also serves one client on stdin and stdout, for an agent or a test that spawns it; stdout then carries only the protocol, so the pipe name goes to stderr, and the server stops when stdin closes.
+- `studio serve` is a long-lived process with one session. It listens on the Windows named pipe `\\.\pipe\studio` (or `\\.\pipe\<name>`), and elsewhere on the Unix socket `$XDG_RUNTIME_DIR/studio.sock` (or `<name>.sock` there; a `<name>` with a `/` is a path; without a runtime directory, `studio-<uid>/` in the temp directory). It prints that name on its first line. Several clients may connect at once. With `--stdio` it also serves one client on stdin and stdout, for an agent or a test that spawns it; stdout then carries only the protocol, so the pipe name goes to stderr, and the server stops when stdin closes.
 - `studio call` runs one command in a fresh in-process session and prints the result as JSON, or with `--text` only its `text`. It exits 0 on success, 1 when the command fails (the error object is printed) and 2 on bad usage: no method, params that are not JSON, an unknown method, or params that don't match the schema. A job method waits for its job, prints its progress to stderr, and prints the job's result (`job.done`) or its error. It is what an agent uses from a shell.
 - `studio api schema` prints a JSON Schema for every method's params, result and event. The Odin client's types are generated from it.
 
 `--root` is the project directory that relative paths resolve against; it defaults to the current directory.
 
-Nothing listens on the network. A pipe is local to the machine, and the server gives it a DACL that lets in only the user who started it and SYSTEM (a pipe's default security would also let Everyone read it).
+Nothing listens on the network. A pipe is local to the machine, and the server gives it a DACL that lets in only the user who started it and SYSTEM (a pipe's default security would also let Everyone read it). A socket has mode 0600, and the server also turns away a client that is neither that user nor root.
 
 ## Wire format
 
@@ -40,8 +40,8 @@ Every result has `text`: the lines the matching CLI command prints, for agents a
 
 - **Films** are named by path, relative to the root. The session parses a film once and reparses it when its file changes on disk; when that happens, it sends `film.changed {film}`, with `film` the path relative to the root, written with `/`. `studio serve` looks for changes every 250 ms, and any request for a film looks too. An `apply` or `shift` from any client that writes the file also sends it.
 - **Copy players** are cached by (copy, width, height, scale), so scrubbing a copy pays for loading it once. A Blitz document cannot move between threads, so each player lives on a thread of its own; the session keeps the last four used. A player whose HTML changed on disk loads again, and so does one whose fetched local files changed: Blitz records the `file:` resources it actually fetches (linked or imported stylesheets, images and fonts), and studio adds sprite sheets, rather than guessing at URLs in the HTML. Remote and `data:` resources are not local files. The film reads the anchors the copy measured at load, as `studio copy --at` and `studio render --at` do, so a player that played other frames gives the same frame as a fresh one.
-- **Stages** for `stage.frame` are cached by (width, height, taps, msaa, warp), so scrubbing a film pays for the D3D11 device and shaders once. A D3D11 device may move between threads, but its immediate context needs one caller at a time, so each stage has a mutex; the session keeps the last two used. A render error or panic drops the stage rather than reusing it in an unknown state. `render.start` makes its own, so a long render does not hold an interactive stage.
-- **Frames** come back as file paths under `.scratch/api/` in the root, relative to the root and written with `/`, named by a hash of what made them: the method, the build's commit, the film's text, the copy's or twin's bytes, the contents of the local files a copy or copy twin fetched, the time and every param. Repeating a request reuses the file, and `reused` says so; a film, copy or copy asset changed on disk hashes differently, so a stale frame is never served. Asset bytes are rehashed only when a file's size or modification time changes, so a repeat stats the files rather than reading them all again. Files are written whole (to a `.partial` name, then renamed). A later version will hand the UI shared D3D11 textures instead; the params will gain a `share` flag, and paths will stay for agents.
+- **Stages** for `stage.frame` are cached by (width, height, taps, msaa, software), so scrubbing a film pays for the Vulkan device and pipelines once. A stage may move between threads but renders one frame at a time, so each has a mutex; the session keeps the last two used. A render error or panic drops the stage rather than reusing it in an unknown state. `render.start` makes its own, so a long render does not hold an interactive stage.
+- **Frames** come back as file paths under `.scratch/api/` in the root, relative to the root and written with `/`, named by a hash of what made them: the method, the build's commit, the film's text, the copy's or twin's bytes, the contents of the local files a copy or copy twin fetched, the time and every param. Repeating a request reuses the file, and `reused` says so; a film, copy or copy asset changed on disk hashes differently, so a stale frame is never served. Asset bytes are rehashed only when a file's size or modification time changes, so a repeat stats the files rather than reading them all again. Files are written whole (to a `.partial` name, then renamed). A later version will hand the UI shared Vulkan images instead; the params will gain a `share` flag, and paths will stay for agents.
 - **Jobs** have an id, a kind, a status (`running`, `done`, `failed`, `cancelled`) and progress. `jobs.list` shows them and `jobs.cancel` stops one.
 
 ## Methods
@@ -66,8 +66,8 @@ Version 1 has these methods. Each is a thin layer over code the CLI already has.
 | `film.params` | `{film}` | `{text, params: {name: {value, min, max, step, unit, label}}}` |
 | `copy.frame` | `{copy, film?, t?, width, height, scale}` | `{text, path, width, height, boxes, reused}`: the copy's color layer at film time t (0 by default), as `studio copy --film --at` paints `color.png`; without a film, the copy as it loads. `width` and `height` are device px; `boxes` has `boxes.json`'s facts, with `anchors` a list in paint order, each with its `name` |
 | `copy.sequence` | `{copy, film, frames, fps, width, height, scale, out, crop?: [x, y, w, h], unique?}` | job; ends with the stats `studio copy --frames` prints, and `text`, that line |
-| `stage.frame` | `{film, t, size: [w, h], twin?, pass?, taps?, warp?, params?}` | `{text, path, width, height, reused}`: one film frame, or one pass of it (`scene`, `depth`, `coc`, `dof`, `bloom`, `final`), as `studio render --at` renders it |
-| `render.start` | `{film, out, twin?, size?: [w, h], from?, to?, at?, audio?, silent?, taps?, warp?, pass?, params?}` | job; as `studio render`, ending with `{text, frames, seconds, out}` |
+| `stage.frame` | `{film, t, size: [w, h], twin?, pass?, taps?, software?, params?}` | `{text, path, width, height, reused}`: one film frame, or one pass of it (`scene`, `depth`, `coc`, `dof`, `bloom`, `final`), as `studio render --at` renders it |
+| `render.start` | `{film, out, twin?, size?: [w, h], from?, to?, at?, audio?, silent?, taps?, software?, pass?, params?}` | job; as `studio render`, ending with `{text, frames, seconds, out}` |
 | `sound.bounce` | `{film, out, stems?}` | job; as `studio sound`, ending with `{text, duration, integrated, truePeak}` |
 | `twin.score` | `{reference, candidate, crops?, scale?}` | job; ends with the `studio twin score` JSON and `text`, the summary it prints to stderr; `crops` are `name=x,y,w,h`, as `--crop` takes them |
 
@@ -79,7 +79,7 @@ A job method answers at once with `{text, job}`. Job events: `job.progress {job,
 
 ## Code
 
-- `crates/api`: the session, the method registry (name, params type, result type, handler), the jobs, the JSON-RPC framing, the pipe and stdio servers, and the schema, with the methods that need only `film` (`api.*`, `server.*`, `jobs.*`, `film.*`). Param and result types derive `serde` and `schemars`, so the schema comes from the same types the handlers use. The pipe server is tokio's `net::windows::named_pipe`.
+- `crates/api`: the session, the method registry (name, params type, result type, handler), the jobs, the JSON-RPC framing, the pipe, socket and stdio servers, and the schema, with the methods that need only `film` (`api.*`, `server.*`, `jobs.*`, `film.*`). Param and result types derive `serde` and `schemars`, so the schema comes from the same types the handlers use. The pipe server is tokio's `net::windows::named_pipe`.
 - Methods that need the renderer and scorers live in `crates/studio/src/methods/` (`frames.rs` for `copy.frame` and `stage.frame`, `work.rs` for the jobs), which adds them to the registry, since `studio` depends on `api` and not the other way round. Handlers call into `film`, `sound` and `studio`. Where a CLI command only prints, it is split into a function that returns its text and data, with the CLI printing that: `sequence::play_sequence`, `render::render_film` and `sound::cli::bounce`, each taking a callback told every frame that can stop it. Session state that `studio` keeps, such as its copy players and stages, lives in `Session::extra`.
 - The `studio` binary dispatches `serve`, `call` and `api` to `crates/api` with that registry.
 
@@ -92,6 +92,6 @@ A job method answers at once with `{text, job}`. Job events: `job.progress {job,
 
 ## Later
 
-- Shared D3D11 textures for `stage.frame` and the twin, for the UI.
+- Shared Vulkan images for `stage.frame` and the twin, for the UI.
 - Live playback with sound locked to it: `play.start {from}`, `play.stop` and a clock event.
 - Generating the Odin client from `api.schema`.

@@ -106,9 +106,9 @@ pub struct RenderParams {
     /// Depth-of-field taps, 1 to 256 (the default).
     #[serde(default)]
     pub taps: Option<usize>,
-    /// Render on WARP, the software rasterizer, instead of the GPU.
+    /// Render on the CPU, with a software Vulkan driver, instead of the GPU.
     #[serde(default)]
-    pub warp: bool,
+    pub software: bool,
     /// One pass of each frame: `scene`, `depth`, `coc`, `dof`, `bloom` or `final`.
     #[serde(default)]
     pub pass: Option<String>,
@@ -149,7 +149,7 @@ fn render_start(job: &JobCtx, p: RenderParams) -> Result<Rendered, Failure> {
         audio: p.audio.as_deref().map(|a| session.resolve(a)),
         silent: p.silent,
         taps: p.taps.unwrap_or(stage::math::TAPS_FULL),
-        warp: p.warp,
+        software: p.software,
         pass: parse_pass(p.pass.as_deref())?,
         params: p.params.clone(),
     };

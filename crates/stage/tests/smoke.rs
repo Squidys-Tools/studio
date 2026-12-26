@@ -31,8 +31,8 @@ fn state(frame: u64) -> StageState {
 }
 
 #[test]
-fn warp_renders_final_frame() {
-    let mut stage = Stage::new(160, 90, Options { taps: 8, msaa: 1, warp: true }).unwrap();
+fn software_renders_final_frame() {
+    let mut stage = Stage::new(160, 90, Options { taps: 8, msaa: 1, software: true }).unwrap();
     let adapter = stage.adapter();
     assert!(adapter.contains("vendor ") && !adapter.contains('\0'), "{adapter}");
     let pixels = stage.render_pass(&state(0), Pass::Final).unwrap();

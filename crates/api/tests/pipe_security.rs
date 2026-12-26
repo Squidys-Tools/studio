@@ -2,6 +2,8 @@
 //! access check for the user, SYSTEM and principals who must stay out, a real connect as
 //! anonymous, and the first-instance race.
 
+#![cfg(windows)]
+
 mod common;
 
 use api::Session;

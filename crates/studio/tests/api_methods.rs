@@ -231,15 +231,14 @@ fn stage_frame_tracks_twin_asset_changes() {
     write_asset_copy(dir);
     let s = session(dir);
     let params = json!({"film": "films/animated.film.json", "t": 0.2, "size": [64, 36],
-                        "twin": "copies/asset.html", "warp": true, "taps": 1});
+                        "twin": "copies/asset.html", "software": true, "taps": 1});
 
     let first = ok(&s, "stage.frame", params.clone());
     assert_eq!(first["reused"], false, "{first}");
     assert_eq!(ok(&s, "stage.frame", params.clone())["reused"], true);
 
-    let css = std::fs::read_to_string(dir.join("copies/imported.css"))
-        .unwrap()
-        .replace("rgb(200,0,0)", "rgb(0,160,0)");
+    // The whole page, as the swatch covers less than a pixel of this small frame.
+    let css = "html, body { background: rgb(0,160,0) !important; }";
     write_stamped(&dir.join("copies/imported.css"), css.as_bytes(), 10);
     let changed = ok(&s, "stage.frame", params);
     assert_eq!(changed["reused"], false, "{changed}");
@@ -400,14 +399,14 @@ fn stage_frame_is_the_render_frame_and_is_reused() {
     let dir = t.0.as_path();
     let s = session(dir);
     let params = json!({"film": "films/copy-play.film.json", "t": 1.5, "size": [160, 90],
-                        "twin": "copies/play.html", "warp": true, "taps": 8});
+                        "twin": "copies/play.html", "software": true, "taps": 8});
     let first = ok(&s, "stage.frame", params.clone());
     assert_eq!(first["reused"], false, "{first}");
     let path = first["path"].as_str().unwrap();
     assert!(path.starts_with(".scratch/api/stage-"), "{path}");
     cli(
         dir,
-        &["render", "films/copy-play.film.json", "cli.png", "--size", "160x90", "--warp",
+        &["render", "films/copy-play.film.json", "cli.png", "--size", "160x90", "--software",
           "--taps", "8", "--at", "1.5", "--twin", "copies/play.html"],
     );
     assert!(pixels(&dir.join(path)) == pixels(&dir.join("cli.png")));
@@ -416,19 +415,19 @@ fn stage_frame_is_the_render_frame_and_is_reused() {
 
     // One pass of it.
     let depth = ok(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1.5,
-        "size": [160, 90], "pass": "depth", "warp": true, "taps": 8}));
+        "size": [160, 90], "pass": "depth", "software": true, "taps": 8}));
     cli(
         dir,
-        &["render", "films/copy-play.film.json", "depth.png", "--size", "160x90", "--warp",
+        &["render", "films/copy-play.film.json", "depth.png", "--size", "160x90", "--software",
           "--taps", "8", "--at", "1.5", "--pass", "depth"],
     );
     assert!(pixels(&dir.join(depth["path"].as_str().unwrap())) == pixels(&dir.join("depth.png")));
 
     let e = fails(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1,
-        "size": [16, 9], "pass": "glow", "warp": true}));
+        "size": [16, 9], "pass": "glow", "software": true}));
     assert!(e.message.starts_with("no pass `glow`"), "{e:?}");
     let e = fails(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1,
-        "size": [0, 9], "warp": true}));
+        "size": [0, 9], "software": true}));
     assert_eq!(e.code, 1, "{e:?}");
     // Nothing half-written is left behind.
     let left: Vec<_> = std::fs::read_dir(dir.join(".scratch/api"))
@@ -446,7 +445,7 @@ fn stage_frame_reuses_a_stage_without_leaking_frames_titles_or_twins() {
     let s = session(dir);
     let stages = s.extra::<Stages>();
     let params = |film: &str, t: f64, twin: Option<&str>| {
-        let mut p = json!({"film": film, "t": t, "size": [160, 90], "warp": true, "taps": 8});
+        let mut p = json!({"film": film, "t": t, "size": [160, 90], "software": true, "taps": 8});
         if let Some(twin) = twin {
             p.as_object_mut().unwrap().insert("twin".into(), json!(twin));
         }
@@ -466,7 +465,7 @@ fn stage_frame_reuses_a_stage_without_leaking_frames_titles_or_twins() {
     assert_eq!(stages.creations(), 1);
     cli(
         dir,
-        &["render", "films/copy-play.film.json", "cli-a.png", "--size", "160x90", "--warp",
+        &["render", "films/copy-play.film.json", "cli-a.png", "--size", "160x90", "--software",
           "--taps", "8", "--at", "1.5", "--twin", "copies/play.html"],
     );
     same_bytes(&dir.join(again["path"].as_str().unwrap()), &dir.join("cli-a.png"));
@@ -479,7 +478,7 @@ fn stage_frame_reuses_a_stage_without_leaking_frames_titles_or_twins() {
     cli(
         dir,
         &["render", "films/inkling.film.json", "cli-titled.png", "--size", "160x90",
-          "--warp", "--taps", "8", "--at", "27"],
+          "--software", "--taps", "8", "--at", "27"],
     );
     same_bytes(&dir.join(titled["path"].as_str().unwrap()), &dir.join("cli-titled.png"));
 
@@ -488,7 +487,7 @@ fn stage_frame_reuses_a_stage_without_leaking_frames_titles_or_twins() {
     assert_eq!(stages.creations(), 1);
     cli(
         dir,
-        &["render", "films/copy-play.film.json", "cli-plain.png", "--size", "160x90", "--warp",
+        &["render", "films/copy-play.film.json", "cli-plain.png", "--size", "160x90", "--software",
           "--taps", "8", "--at", "0.75"],
     );
     same_bytes(&dir.join(plain["path"].as_str().unwrap()), &dir.join("cli-plain.png"));
@@ -508,7 +507,7 @@ fn stage_frame_reuses_a_stage_without_leaking_frames_titles_or_twins() {
     assert_eq!(stages.creations(), 1);
     cli(
         dir,
-        &["render", "films/copy-play.film.json", "cli-other.png", "--size", "160x90", "--warp",
+        &["render", "films/copy-play.film.json", "cli-other.png", "--size", "160x90", "--software",
           "--taps", "8", "--at", "1.5", "--twin", "copies/other.html"],
     );
     same_bytes(&dir.join(other["path"].as_str().unwrap()), &dir.join("cli-other.png"));
@@ -521,7 +520,7 @@ fn stage_frame_drops_a_failed_stage() {
     let s = session(dir);
     let stages = s.extra::<Stages>();
     let valid = json!({"film": "films/copy-play.film.json", "t": 1.5, "size": [160, 90],
-        "twin": "copies/play.html", "warp": true, "taps": 8});
+        "twin": "copies/play.html", "software": true, "taps": 8});
     let first = ok(&s, "stage.frame", valid.clone());
     assert_eq!(stages.creations(), 1);
 
@@ -530,7 +529,7 @@ fn stage_frame_drops_a_failed_stage() {
         .save(dir.join("copies/bad.png"))
         .unwrap();
     let e = fails(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1.5,
-        "size": [160, 90], "twin": "copies/bad.png", "warp": true, "taps": 8}));
+        "size": [160, 90], "twin": "copies/bad.png", "software": true, "taps": 8}));
     assert!(e.message.contains("the twin texture must be 2880×1800"), "{e:?}");
     assert_eq!(stages.creations(), 1);
 
@@ -547,7 +546,7 @@ fn stage_frame_drops_a_panicked_stage() {
     let s = session(dir);
     let stages = s.extra::<Stages>();
     let valid = json!({"film": "films/copy-play.film.json", "t": 1.5, "size": [160, 90],
-        "warp": true, "taps": 8});
+        "software": true, "taps": 8});
     let first = ok(&s, "stage.frame", valid.clone());
     assert_eq!(stages.creations(), 1);
 
@@ -575,7 +574,7 @@ fn stage_frame_cache_is_bounded_and_keyed_by_stage_options() {
     let stages = s.extra::<Stages>();
     let frame = |taps: u32, t: f64| {
         json!({"film": "films/copy-play.film.json", "t": t, "size": [16, 9],
-            "warp": true, "taps": taps})
+            "software": true, "taps": taps})
     };
 
     // Three different sets of stage options exceed the two-stage bound, evicting taps 1.
@@ -673,9 +672,9 @@ fn render_start_renders_as_the_cli_does_and_a_cancel_leaves_no_video() {
     let s = session(dir);
     let done = ok(&s, "render.start", json!({"film": "films/copy-play.film.json",
         "out": "api", "size": [64, 36], "to": 0.1, "twin": "copies/play.html",
-        "warp": true, "taps": 8}));
+        "software": true, "taps": 8}));
     let line = cli(dir, &["render", "films/copy-play.film.json", "cli", "--size", "64x36",
-        "--to", "0.1", "--twin", "copies/play.html", "--warp", "--taps", "8"]);
+        "--to", "0.1", "--twin", "copies/play.html", "--software", "--taps", "8"]);
     assert_eq!(masked(done["text"].as_str().unwrap()), masked(&line.replace("to cli", "to api")));
     let frames = done["frames"].as_u64().unwrap();
     assert_eq!(frames, (0.1 * film::FPS).round() as u64, "{done}");
@@ -687,28 +686,28 @@ fn render_start_renders_as_the_cli_does_and_a_cancel_leaves_no_video() {
 
     // A short video through ffmpeg, with the film's sound.
     let video = ok(&s, "render.start", json!({"film": "films/copy-play.film.json",
-        "out": "short.mp4", "size": [64, 36], "to": 0.1, "warp": true, "taps": 8}));
+        "out": "short.mp4", "size": [64, 36], "to": 0.1, "software": true, "taps": 8}));
     assert_eq!(video["frames"].as_u64(), Some(frames), "{video}");
     assert!(std::fs::metadata(dir.join("short.mp4")).unwrap().len() > 0);
 
     // Cancelled: ffmpeg is stopped and what it wrote is gone.
     let (status, end) = start_and_cancel(&s, "render.start", json!({"film": "films/inkling.film.json",
-        "out": "cancelled.mp4", "size": [64, 36], "warp": true, "taps": 8, "silent": true}));
+        "out": "cancelled.mp4", "size": [64, 36], "software": true, "taps": 8, "silent": true}));
     assert_eq!(status, "cancelled");
     assert_eq!(end["kind"], "job.cancelled", "{end}");
     assert!(!dir.join("cancelled.mp4").exists());
     // Frames written to a directory go too.
     let (status, _) = start_and_cancel(&s, "render.start", json!({"film": "films/inkling.film.json",
-        "out": "frames", "size": [64, 36], "warp": true, "taps": 8}));
+        "out": "frames", "size": [64, 36], "software": true, "taps": 8}));
     assert_eq!(status, "cancelled");
     assert_eq!(std::fs::read_dir(dir.join("frames")).unwrap().count(), 0);
 
     // Bad input fails the job with what the CLI says.
     let e = fails(&s, "render.start", json!({"film": "films/copy-play.film.json",
-        "out": "odd.mp4", "size": [63, 36], "warp": true}));
+        "out": "odd.mp4", "size": [63, 36], "software": true}));
     assert_eq!((e.code, e.message.as_str()), (1, "H.264 needs an even width and height, not 63x36"));
     let e = fails(&s, "render.start", json!({"film": "films/copy-play.film.json",
-        "out": "x.png", "size": [64, 36], "warp": true}));
+        "out": "x.png", "size": [64, 36], "software": true}));
     assert_eq!(e.message, "a .png output needs --at");
     let e = fails(&s, "render.start", json!({"film": "films/copy-play.film.json",
         "out": "x", "pass": "glow"}));
