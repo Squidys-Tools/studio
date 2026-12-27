@@ -124,7 +124,6 @@ fn tiny_mov_is_prores_4444_with_bt709_sound() {
         software: true,
         pass: Pass::Final,
         params: Default::default(),
-        bloodshot: None,
     };
     let rendered =
         RenderHooks::quiet(|hooks| render_film(&film, &args, || Ok(Twin::None), hooks)).unwrap();

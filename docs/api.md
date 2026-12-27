@@ -67,7 +67,7 @@ Version 1 has these methods. Each is a thin layer over code the CLI already has.
 | `copy.frame` | `{copy, film?, t?, width, height, scale}` | `{text, path, width, height, boxes, reused}`: the copy's color layer at film time t (0 by default), as `studio copy --film --at` paints `color.png`; without a film, the copy as it loads. `width` and `height` are device px; `boxes` has `boxes.json`'s facts, with `anchors` a list in paint order, each with its `name` |
 | `copy.sequence` | `{copy, film, frames, fps, width, height, scale, out, crop?: [x, y, w, h], unique?}` | job; ends with the stats `studio copy --frames` prints, and `text`, that line |
 | `stage.frame` | `{film, t, size: [w, h], twin?, pass?, taps?, software?, params?}` | `{text, path, width, height, reused}`: one film frame, or one pass of it (`scene`, `depth`, `coc`, `dof`, `bloom`, `final`), as `studio render --at` renders it |
-| `render.start` | `{film, out, twin?, size?: [w, h], from?, to?, at?, audio?, silent?, taps?, software?, pass?, params?, renderer?, shutter?}` | job; as `studio render`, ending with `{text, frames, seconds, out}` |
+| `render.start` | `{film, out, twin?, size?: [w, h], from?, to?, at?, audio?, silent?, taps?, software?, pass?, params?}` | job; as `studio render`, ending with `{text, frames, seconds, out}` |
 | `sound.bounce` | `{film, out, stems?}` | job; as `studio sound`, ending with `{text, duration, integrated, truePeak}` |
 | `twin.score` | `{reference, candidate, crops?, scale?}` | job; ends with the `studio twin score` JSON and `text`, the summary it prints to stderr; `crops` are `name=x,y,w,h`, as `--crop` takes them |
 

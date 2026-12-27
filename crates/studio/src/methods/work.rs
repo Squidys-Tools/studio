@@ -115,13 +115,6 @@ pub struct RenderParams {
     /// Film params to set, by name, as `--param name=value`.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
-    /// `vulkan` (the default) or `bloodshot`, which needs STUDIO_BLOODSHOT set where
-    /// `studio serve` runs.
-    #[serde(default)]
-    pub renderer: Option<String>,
-    /// Shutter samples per frame for `bloodshot`, 1 (the default) to 16.
-    #[serde(default)]
-    pub shutter: Option<u32>,
 }
 
 /// What `studio render` prints, with `text`: that line.
@@ -159,12 +152,6 @@ fn render_start(job: &JobCtx, p: RenderParams) -> Result<Rendered, Failure> {
         software: p.software,
         pass: parse_pass(p.pass.as_deref())?,
         params: p.params.clone(),
-        bloodshot: crate::bloodshot::Options::from_flags(
-            p.renderer.as_deref().unwrap_or("vulkan"),
-            None,
-            p.shutter.unwrap_or(1),
-        )
-        .map_err(Failure::from)?,
     };
     // A fresh player, as `studio render` loads one: a render plays every frame in order,
     // and holding a cached player that long would keep `copy.frame` waiting.

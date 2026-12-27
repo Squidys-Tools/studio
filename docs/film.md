@@ -19,7 +19,7 @@ A film is JSON. Every value is a number, an expression string, or `[x, y]`. Keys
 
 A `move` lerps every field either pose sets by `k`, so one ease drives camera, light and blur together. `set` overrides any field for the shot.
 
-A shot's `lifts` raise elements of the copy off the window: `{ "anchor": "hero-card", "height": "rise" }` floats the element with `data-anchor="hero-card"` that many pt above it, with its own shadow and focus. `height` is an expression like any other. Only the Bloodshot renderer draws lifts (`docs/bloodshot.md`); the Vulkan stage shows the element in place.
+A shot's `lifts` raise elements of the copy off the window: `{ "anchor": "hero-card", "height": "rise" }` floats the element with `data-anchor="hero-card"` that many pt above it, with its own shadow and focus. `height` is an expression like any other. An element can be raised only where the twin is a copy, not a still picture, and at most 8 at once. A raised element is drawn over everything on the window, including what the app draws over it there.
 
 
 ## Script state

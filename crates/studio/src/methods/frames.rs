@@ -636,7 +636,6 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
         software: p.software,
         pass,
         params: p.params.clone(),
-        bloodshot: None,
     };
     let stage_key = (width, height, taps, render::STAGE_MSAA, p.software);
     let stages = session.extra::<Stages>();

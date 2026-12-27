@@ -222,8 +222,7 @@ pub struct Title {
     pub style: String,
 }
 
-/// Raises a copy's `data-anchor` element off the window by `height` pt. Only the
-/// Bloodshot renderer draws it.
+/// Raises a copy's `data-anchor` element off the window by `height` pt.
 #[derive(Clone, Debug)]
 pub struct Lift {
     pub anchor: String,

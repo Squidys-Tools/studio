@@ -1,4 +1,3 @@
-pub mod bloodshot;
 pub mod copy;
 pub mod copy_assets;
 mod fonts;
