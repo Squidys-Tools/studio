@@ -5,6 +5,7 @@ use crate::geometry::{self, GeometryGroup, Vertex, WindowGeometry};
 use crate::gpu::{Blend, Buffer, Gpu, Image, PipelineSpec, Pipelines};
 use crate::lens::{self, CameraPose};
 use crate::math::{self, FAR_DISTANCE_PT, MAX_BLUR_FRACT, MM_PER_PT, SENSOR_WIDTH_MM, TAPS_FULL};
+use crate::rain::{self, MAX_RAIN, Rain};
 use ash::vk;
 use std::fmt;
 use std::sync::Arc;
@@ -139,7 +140,7 @@ const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 pub const MAX_LIFTS: usize = 8;
 /// More than the draws of one frame, each with a descriptor set and up to two uniform slots:
 /// three for each raised element over the others.
-const DRAWS: u32 = 16 + 3 * MAX_LIFTS as u32;
+const DRAWS: u32 = 17 + 3 * MAX_LIFTS as u32;
 /// The largest uniform block is the scene's 44 floats.
 const UNIFORM_BYTES: usize = 44 * size_of::<f32>();
 
@@ -179,6 +180,7 @@ struct Shaders {
     shadow: vk::Pipeline,
     lift: vk::Pipeline,
     lift_distance: vk::Pipeline,
+    rain: vk::Pipeline,
     coc: vk::Pipeline,
     depth_viz: vk::Pipeline,
     coc_viz: vk::Pipeline,
@@ -220,6 +222,9 @@ pub struct Stage {
     /// The unit square raised elements and their shadows are drawn on.
     quad: Mesh,
     lifts: Vec<(Lift, Image)>,
+    rain: Rain,
+    /// Rain's quads, rewritten each frame, and their indices, which never change.
+    drops: Mesh,
     shaders: Shaders,
     pipelines: Pipelines,
     uniforms: Uniforms,
@@ -288,6 +293,8 @@ impl Stage {
             window_geometry,
             quad: create_mesh(&gpu, &geometry::QUAD_VERTICES, &geometry::QUAD_INDICES)?,
             lifts: Vec::new(),
+            rain: Rain::default(),
+            drops: create_drops(&gpu)?,
             shaders,
             uniforms: Uniforms {
                 buffer: Buffer::new(&gpu, stride * 2 * DRAWS as usize, vk::BufferUsageFlags::UNIFORM_BUFFER)?,
@@ -369,6 +376,15 @@ impl Stage {
         }
         // Lowest first, so each is drawn over those under it.
         self.lifts.sort_by(|a, b| a.0.height.total_cmp(&b.0.height));
+        Ok(())
+    }
+
+    /// The drops and splashes the next frames draw; empty for none.
+    pub fn set_rain(&mut self, rain: Rain) -> Result<(), StageError> {
+        if rain.streaks.len() + rain.splashes.len() > MAX_RAIN {
+            return err(format!("at most {MAX_RAIN} drops and splashes can be drawn at once"));
+        }
+        self.rain = rain;
         Ok(())
     }
 
@@ -603,6 +619,28 @@ impl Stage {
                 device.cmd_draw_indexed(commands, geometry::QUAD_INDICES.len() as u32, 1, 0, 0, 0);
             }
         }
+        // Rain last: everything solid hides what falls behind it.
+        let view = rain::View {
+            lens: lens::pose_position(&state.camera),
+            focus: state.focus_distance,
+            focal_length_mm: state.camera.focal_length,
+            aperture: state.blur,
+            width: self.width,
+            height: self.height,
+        };
+        let quads = rain::vertices(&self.rain, &view);
+        if !quads.is_empty() {
+            self.drops.vertices.write(0, &quads);
+            let object = self.uniforms.push(&[0.0; 24]);
+            let set = self.pipelines.set(&[scene, object], &[self.placeholder.view], self.linear_sampler)?;
+            unsafe {
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, self.shaders.rain);
+                device.cmd_bind_descriptor_sets(commands, vk::PipelineBindPoint::GRAPHICS, self.pipelines.layout, 0, &[set], &[]);
+                device.cmd_bind_vertex_buffers(commands, 0, &[self.drops.vertices.buffer], &[0]);
+                device.cmd_bind_index_buffer(commands, self.drops.indices.buffer, 0, vk::IndexType::UINT32);
+                device.cmd_draw_indexed(commands, (quads.len() / 4 * 6) as u32, 1, 0, 0, 0);
+            }
+        }
         unsafe { device.cmd_end_rendering(commands) };
         self.gpu.transition(commands, &t.scene, 0..1, L::COLOR_ATTACHMENT_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
         Ok(())
@@ -767,6 +805,9 @@ fn create_shaders(pipelines: &mut Pipelines, taps: usize, samples: vk::SampleCou
     let shadow = scene("shadow", spv!("shadow.frag"), Blend::Shade)?;
     let lift = scene("lift", spv!("lift.frag"), Blend::Over)?;
     let lift_distance = scene("lift distance", spv!("lift.frag"), Blend::Distance)?;
+    let rain = pipelines.pipeline(&PipelineSpec {
+        label: "rain", vertex: spv!("rain.vert"), fragment: spv!("rain.frag"), target: HALF, scene: Some((DEPTH, samples)), constant: None, blend: Blend::Over,
+    })?;
     let mut post = |label, fragment: &[u8], target, constant| {
         pipelines.pipeline(&PipelineSpec { label, vertex: spv!("post.vert"), fragment, target, scene: None, constant, blend: Blend::Replace })
     };
@@ -777,6 +818,7 @@ fn create_shaders(pipelines: &mut Pipelines, taps: usize, samples: vk::SampleCou
         shadow,
         lift,
         lift_distance,
+        rain,
         coc: post("coc", spv!("coc.frag"), HALF, None)?,
         depth_viz: post("depth viz", spv!("depth_viz.frag"), HALF, None)?,
         coc_viz: post("coc viz", spv!("coc_viz.frag"), HALF, None)?,
@@ -793,6 +835,14 @@ fn create_mesh(gpu: &Arc<Gpu>, vertices: &[Vertex], indices: &[u32]) -> Result<M
     Ok(Mesh {
         vertices: Buffer::with_data(gpu, vertices, vk::BufferUsageFlags::VERTEX_BUFFER)?,
         indices: Buffer::with_data(gpu, indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
+    })
+}
+
+fn create_drops(gpu: &Arc<Gpu>) -> Result<Mesh, StageError> {
+    let indices: Vec<u32> = (0..MAX_RAIN as u32).flat_map(|quad| geometry::QUAD_INDICES.map(|i| quad * 4 + i)).collect();
+    Ok(Mesh {
+        vertices: Buffer::new(gpu, MAX_RAIN * 4 * size_of::<Vertex>(), vk::BufferUsageFlags::VERTEX_BUFFER)?,
+        indices: Buffer::with_data(gpu, &indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
     })
 }
 

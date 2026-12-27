@@ -102,6 +102,7 @@ struct RawShot {
     titles: Vec<RawTitle>,
     #[serde(default)]
     lifts: Vec<RawLift>,
+    rain: Option<RawValue>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,6 +242,8 @@ pub struct Shot {
     pub set: Fields,
     pub titles: Vec<Title>,
     pub lifts: Vec<Lift>,
+    /// How hard it rains over the window, from 0 to 1.
+    pub rain: Option<Expr>,
 }
 
 #[derive(Clone, Debug)]
@@ -455,6 +458,7 @@ impl Film {
                     })
                 })
                 .collect::<Result<_, Problem>>()?;
+            let rain = s.rain.as_ref().map(|r| compile_value(r, &format!("{at}.rain"))).transpose()?;
             shots.push(Shot {
                 id: s.id.clone(),
                 name: s.name.clone().unwrap_or_else(|| s.id.clone()),
@@ -465,6 +469,7 @@ impl Film {
                 set: compile_fields(&s.set, &format!("{at}.set"))?,
                 titles,
                 lifts,
+                rain,
             });
         }
         let mut poses = BTreeMap::new();

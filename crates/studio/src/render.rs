@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::play::{CopyPlayer, CopyProfile, LiftedLayer};
+use crate::rain::Rainfall;
 use crate::raster::{Raster, write_png};
 
 pub struct RenderArgs {
@@ -490,6 +491,11 @@ fn render_film_inner<'t>(
         mixed = Some(path);
     }
     let audio = if args.silent { None } else { args.audio.clone().or_else(|| mixed.clone()) };
+    let asked = Instant::now();
+    let rainfall = Rainfall::prepare(film, &params, &twin.anchors(), first, frames)?;
+    if rainfall.any() {
+        note(&format!("worked out the rain in {:.1}s", asked.elapsed().as_secs_f64()));
+    }
 
     let mut uploaded: Option<Arc<Vec<u8>>> = None;
     let mut titles_key = None;
@@ -522,6 +528,8 @@ fn render_film_inner<'t>(
             uploaded = Some(raster.rgba);
         }
         // Every frame, so a reused stage does not keep another render's.
+        let wet = rainfall.frame(frame_index, frame.rain, frame.get("window.lift"), &lifts);
+        stage.set_rain(wet).map_err(|e| e.to_string())?;
         let lift_start = Instant::now();
         stage.set_lifts(lifts).map_err(|e| e.to_string())?;
         profile.upload += lift_start.elapsed();
