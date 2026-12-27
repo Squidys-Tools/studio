@@ -159,3 +159,10 @@ fn lifts_are_evaluated_per_shot() {
     let error = Film::from_json(&src).unwrap_err().to_string();
     assert!(error.contains("high"), "{error}");
 }
+
+#[test]
+fn rain_is_evaluated_per_shot_and_stays_between_0_and_1() {
+    let f = film(r#""shots": [ { "id": "a", "start": 0, "rain": "t - 1" }, { "id": "b", "start": 3 } ]"#);
+    let at = |t| state_at(&f, t, &BTreeMap::new(), &Anchors::default()).unwrap().rain;
+    assert_eq!([at(0.5), at(1.5), at(2.5), at(3.5)], [0.0, 0.5, 1.0, 0.0]);
+}

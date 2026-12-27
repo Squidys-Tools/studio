@@ -3,6 +3,7 @@ pub mod copy_assets;
 mod fonts;
 pub mod methods;
 pub mod play;
+mod rain;
 pub mod raster;
 pub mod sequence;
 pub mod twin;

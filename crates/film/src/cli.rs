@@ -541,6 +541,9 @@ pub fn timeline_of(loaded: &Loaded) -> Result<Timeline, Failure> {
             let names: Vec<&str> = shot.lifts.iter().map(|l| l.anchor.as_str()).collect();
             write!(extra, " lifts {}", names.join(" ")).unwrap();
         }
+        if shot.rain.is_some() {
+            extra.push_str(" rain");
+        }
         writeln!(
             out,
             " {} {}–{} {what}{extra}",
@@ -939,7 +942,7 @@ fn dump_cmd(args: &[String]) -> Res {
         .map(|t| {
             state_at(&film, *t, &params, &anchors)
                 .map(
-                    |f| json!({ "t": f.t, "shot": f.shot, "values": f.values, "titles": f.titles, "lifts": f.lifts }),
+                    |f| json!({ "t": f.t, "shot": f.shot, "values": f.values, "titles": f.titles, "lifts": f.lifts, "rain": f.rain }),
                 )
                 .map_err(|p| p.to_string())
         })

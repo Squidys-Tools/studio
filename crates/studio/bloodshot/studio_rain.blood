@@ -1,0 +1,60 @@
+/// Where the raindrops are, from Bloodshot's particle system. studio draws them
+/// (crates/studio/src/rain.rs and crates/stage).
+///
+/// STUDIO_RAIN names a file of numbers: seed, rate, life in seconds, the emitter's half size
+/// in x and z, its height, speed, speed_random, wind in x and z, then one time in seconds per
+/// frame wanted. For each time this writes `f <n>` and then n lines `index x y z vx vy vz`,
+/// in studio's world: pt, Y up, the window centred on the origin.
+namespace bloodshot.studio_rain
+
+/// Numbers before the times.
+priv const HEAD: u64 = 10u64
+
+priv fn numbers(path: str) -> Vec<f64> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        e => { fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot read $path") }
+    }
+    let out: Vec<f64> = Vec.new()
+    for line in text.lines() {
+        for word in line.split(" ") {
+            if word.len > 0 {
+                out.push(std.num.parse_f64(word) ?? fail bloodshot.err(bloodshot.ErrorKind.Io, "$path: bad number '$word'"))
+            }
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let path = std.sys.Env.var("STUDIO_RAIN") ?? fail bloodshot.err(bloodshot.ErrorKind.Io, "STUDIO_RAIN names no job file; studio runs this")
+        let job = numbers(path)?
+        if job.len() < HEAD { fail bloodshot.err(bloodshot.ErrorKind.Io, "$path is incomplete") }
+        let rain = bloodshot.ParticleSystem {
+            seed: job[0].to_u64(), rate: job[1].to_u32(), life_ns: (job[2] * 1.0e9).to_u64()
+            shape: bloodshot.ParticleShape.Box { half: bloodshot.ParticleVec3 { x: job[3].to_f32(), y: 0.0, z: job[4].to_f32() } }
+            origin: bloodshot.ParticleVec3 { y: job[5].to_f32() }
+            direction: bloodshot.ParticleVec3 { x: job[8].to_f32(), y: -1.0, z: job[9].to_f32() }
+            speed: job[6].to_f32(), speed_random: job[7].to_f32()
+        }
+        for k in HEAD..job.len() {
+            let t = (job[k] * 1.0e9).to_u64()
+            let window = rain.window(t)
+            let lines = std.bytes.Bytes.new()
+            let n: u64 = 0
+            for i in window.first..window.end {
+                if rain.at(i, t) is .Some(drop) {
+                    let p = std.simd.f32x4.to_array(drop.position_size)
+                    let v = std.simd.f32x4.to_array(drop.velocity_rotation)
+                    lines.push_str("$i ${p[0]} ${p[1]} ${p[2]} ${v[0]} ${v[1]} ${v[2]}\n")
+                    n += 1
+                }
+            }
+            try { std.sys.Stdio.write_out("f $n\n")? } catch { _ => { fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot write") } }
+            try { std.sys.Stdio.write_out(lines)? } catch { _ => { fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot write") } }
+        }
+        0u8
+    } catch {
+        e => { std.sys.Stdio.eprintln("studio_rain: ${e.detail}"); 1u8 }
+    }
+}

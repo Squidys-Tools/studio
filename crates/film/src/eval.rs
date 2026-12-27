@@ -493,6 +493,8 @@ pub struct Frame {
     pub values: BTreeMap<&'static str, f64>,
     pub titles: Vec<TitleState>,
     pub lifts: Vec<LiftState>,
+    /// How hard it is raining, from 0 to 1.
+    pub rain: f64,
     /// Paths the shot sets or moves, rather than inherits from the base.
     pub driven: Vec<String>,
 }
@@ -576,6 +578,14 @@ pub fn state_at(
             })
         })
         .collect::<R<_>>()?;
+    let rain = match &shot.rain {
+        Some(rain) => cx
+            .memo("rain".into(), format!("shots.{}.rain", shot.id), || cx.eval(rain, None))?
+            .num()
+            .or_else(fail)?
+            .clamp(0.0, 1.0),
+        None => 0.0,
+    };
     let driven = SCALARS
         .iter()
         .filter(|p| shot.set.contains_key(**p) || cx.moves(shot, p))
@@ -588,6 +598,7 @@ pub fn state_at(
         values,
         titles,
         lifts,
+        rain,
         driven,
     })
 }
