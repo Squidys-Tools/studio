@@ -411,6 +411,21 @@ pub struct PipelineSpec<'a> {
     pub scene: Option<(vk::Format, vk::SampleCountFlags)>,
     /// The value of the fragment shader's constant 0, if it has one.
     pub constant: Option<u32>,
+    pub blend: Blend,
+}
+
+/// How a pipeline's output meets what the target holds. The scene target keeps lens distance
+/// in alpha, so the see-through draws write colour and distance apart.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Blend {
+    /// Replace all four channels; a scene pipeline tests and writes depth.
+    Replace,
+    /// Premultiplied colour over what is there, keeping its distance.
+    Over,
+    /// Write only alpha, the distance, and depth.
+    Distance,
+    /// Darken the colour by the output's alpha, ignoring depth.
+    Shade,
 }
 
 /// The descriptor layout every shader shares, its pool, the samplers and the pipelines.
@@ -525,11 +540,27 @@ impl Pipelines {
             .cull_mode(vk::CullModeFlags::NONE)
             .line_width(1.0);
         let multisample = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(samples);
+        let in_scene = spec.scene.is_some();
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-            .depth_test_enable(spec.scene.is_some())
-            .depth_write_enable(spec.scene.is_some())
-            .depth_compare_op(vk::CompareOp::LESS);
-        let blends = [vk::PipelineColorBlendAttachmentState::default().color_write_mask(vk::ColorComponentFlags::RGBA)];
+            .depth_test_enable(in_scene && spec.blend != Blend::Shade)
+            .depth_write_enable(in_scene && matches!(spec.blend, Blend::Replace | Blend::Distance))
+            .depth_compare_op(match spec.blend {
+                Blend::Replace => vk::CompareOp::LESS,
+                // Raised elements at one height overlap; the later one wins.
+                _ => vk::CompareOp::LESS_OR_EQUAL,
+            });
+        let rgb = vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
+        let attachment = vk::PipelineColorBlendAttachmentState::default();
+        let blends = [match spec.blend {
+            Blend::Replace => attachment.color_write_mask(vk::ColorComponentFlags::RGBA),
+            Blend::Distance => attachment.color_write_mask(vk::ColorComponentFlags::A),
+            Blend::Over | Blend::Shade => attachment
+                .color_write_mask(rgb)
+                .blend_enable(true)
+                .src_color_blend_factor(if spec.blend == Blend::Over { vk::BlendFactor::ONE } else { vk::BlendFactor::ZERO })
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD),
+        }];
         let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
         let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR]);
         let formats = [spec.target];

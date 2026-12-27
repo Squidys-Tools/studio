@@ -131,3 +131,31 @@ fn anchors_resolve_from_boxes_json_and_are_checked() {
     // Without a copy loaded, anchors are not checked.
     assert!(lines(&f, None).is_empty());
 }
+
+#[test]
+fn lifts_are_evaluated_per_shot() {
+    let f = film(
+        r#""shots": [ { "id": "a", "start": 0, "defs": { "rise": "10 * t" },
+          "lifts": [ { "anchor": "hero-card", "height": "rise" } ] }, { "id": "b", "start": 2 } ]"#,
+    );
+    let at = |t| state_at(&f, t, &BTreeMap::new(), &Anchors::default()).unwrap().lifts;
+    assert_eq!(at(1.5), [film::LiftState { anchor: "hero-card".into(), height: 15.0 }]);
+    assert!(at(3.0).is_empty());
+
+    let boxes = r#"{ "width": 2880, "height": 1800,
+      "anchors": { "hero-card": { "id": 1, "borderBox": [100, 200, 300, 600], "clip": [0, 0, 2880, 1800] } } }"#;
+    let anchors = Anchors::from_boxes_json(boxes, 2.0).unwrap();
+    assert!(lines(&f, Some(&anchors)).is_empty());
+    let f = film(r#""shots": [ { "id": "a", "start": 0, "lifts": [ { "anchor": "hero-crad", "height": 1 } ] } ]"#);
+    assert_eq!(
+        lines(&f, Some(&anchors)),
+        ["shots.a.lifts[0].anchor: no anchor `hero-crad` in the copy (did you mean `hero-card`?)"]
+    );
+
+    let src = format!(
+        r#"{{ "id": "f", "duration": 4, {BASE},
+        "shots": [ {{ "id": "a", "start": 0, "lifts": [ {{ "anchor": "x", "high": 1 }} ] }} ] }}"#
+    );
+    let error = Film::from_json(&src).unwrap_err().to_string();
+    assert!(error.contains("high"), "{error}");
+}

@@ -190,3 +190,11 @@ pub fn create_surface_geometry() -> (Vec<Vertex>, Vec<u32>) {
     ];
     (vertices, vec![0, 2, 1, 0, 3, 2])
 }
+
+/// The unit square in x and z, facing up, with `uv` following them.
+pub const QUAD_VERTICES: [Vertex; 4] = [quad_vertex(0.0, 0.0), quad_vertex(1.0, 0.0), quad_vertex(1.0, 1.0), quad_vertex(0.0, 1.0)];
+pub const QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
+const fn quad_vertex(x: f32, z: f32) -> Vertex {
+    Vertex { position: [x, 0.0, z], normal: [0.0, 1.0, 0.0], uv: [x, z] }
+}
