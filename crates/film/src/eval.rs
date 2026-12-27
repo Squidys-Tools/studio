@@ -478,6 +478,12 @@ pub struct TitleState {
     pub style: String,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct LiftState {
+    pub anchor: String,
+    pub height: f64,
+}
+
 /// Everything one frame needs, as flat paths (`camera.distance`, `camera.target.x`).
 #[derive(Clone, Debug, Serialize)]
 pub struct Frame {
@@ -486,6 +492,7 @@ pub struct Frame {
     pub shot: String,
     pub values: BTreeMap<&'static str, f64>,
     pub titles: Vec<TitleState>,
+    pub lifts: Vec<LiftState>,
     /// Paths the shot sets or moves, rather than inherits from the base.
     pub driven: Vec<String>,
 }
@@ -550,6 +557,25 @@ pub fn state_at(
             })
         })
         .collect::<R<_>>()?;
+    let lifts = shot
+        .lifts
+        .iter()
+        .enumerate()
+        .map(|(j, lift)| {
+            let height = cx
+                .memo(
+                    format!("lift:{j}"),
+                    format!("shots.{}.lifts[{j}].height", shot.id),
+                    || cx.eval(&lift.height, None),
+                )?
+                .num()
+                .or_else(fail)?;
+            Ok(LiftState {
+                anchor: lift.anchor.clone(),
+                height,
+            })
+        })
+        .collect::<R<_>>()?;
     let driven = SCALARS
         .iter()
         .filter(|p| shot.set.contains_key(**p) || cx.moves(shot, p))
@@ -561,6 +587,7 @@ pub fn state_at(
         shot: shot.id.clone(),
         values,
         titles,
+        lifts,
         driven,
     })
 }
@@ -892,6 +919,19 @@ pub fn check(film: &Film, anchors: Option<&Anchors>) -> Vec<Problem> {
                         title.style,
                         TITLE_STYLES.join(", "),
                         suggest(&title.style, TITLE_STYLES.iter().copied())
+                    ),
+                );
+            }
+        }
+        for (j, lift) in shot.lifts.iter().enumerate() {
+            let Some(anchors) = anchors.filter(|a| !a.lenient) else { break };
+            if !anchors.boxes.contains_key(&lift.anchor) {
+                add(
+                    format!("shots.{}.lifts[{j}].anchor", shot.id),
+                    format!(
+                        "no anchor `{}` in the copy{}",
+                        lift.anchor,
+                        suggest(&lift.anchor, anchors.boxes.keys().map(String::as_str))
                     ),
                 );
             }

@@ -1097,6 +1097,41 @@ pub(crate) struct PaintedCopy {
     anchor_nodes: Vec<NodeId>,
 }
 
+/// The copy split for a renderer that raises `names` off the window: the frame without
+/// those anchors' subtrees, and each one alone, premultiplied, at full frame size. A
+/// raised anchor nested in another raised one is only in its own layer.
+pub(crate) fn render_document_lifted(
+    document: &mut blitz_html::HtmlDocument,
+    width: u32,
+    height: u32,
+    scale: f32,
+    names: &[String],
+) -> Result<(Raster, Vec<(NodeId, Raster)>), String> {
+    let pw = (width as f32 * scale) as u32;
+    let ph = (height as f32 * scale) as u32;
+    let anchors = discover_anchors(document);
+    let nodes = names
+        .iter()
+        .map(|name| {
+            anchors
+                .iter()
+                .find(|(_, anchor)| anchor == name)
+                .map(|(node, _)| *node)
+                .ok_or_else(|| format!("the copy has no data-anchor {name:?} to lift"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let window = paint_layer(document, scale, pw, ph, PaintFilter::Except(nodes.clone()), &[], true).0;
+    let layers = nodes
+        .iter()
+        .map(|&node| {
+            let others = nodes.iter().copied().filter(|other| *other != node).collect();
+            let filter = PaintFilter::Only { anchor: node, others };
+            (node, paint_layer(document, scale, pw, ph, filter, &[], false).0)
+        })
+        .collect();
+    Ok((window, layers))
+}
+
 /// Render all layers of an already loaded and laid-out copy. `width`/`height` are CSS px;
 /// outputs are device px.
 pub(crate) fn render_document_copy(

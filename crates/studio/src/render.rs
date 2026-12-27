@@ -28,6 +28,8 @@ pub struct RenderArgs {
     pub software: bool,
     pub pass: Pass,
     pub params: BTreeMap<String, f64>,
+    /// Film through Bloodshot instead of the Vulkan stage.
+    pub bloodshot: Option<crate::bloodshot::Options>,
 }
 
 pub struct EncodePlan {
@@ -91,8 +93,9 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
     let mut out = RenderArgs {
         film: args[0].clone().into(), out: args[1].clone().into(), from: 0.0, to: None, at: None,
         size: (3840, 2160), twin: None, audio: None, silent: false, taps: stage::math::TAPS_FULL,
-        software: false, pass: Pass::Final, params: BTreeMap::new(),
+        software: false, pass: Pass::Final, params: BTreeMap::new(), bloodshot: None,
     };
+    let (mut renderer, mut checkout, mut shutter) = (String::from("vulkan"), None, 1u32);
     let mut i = 2;
     while i < args.len() {
         let flag = args[i].as_str();
@@ -116,6 +119,9 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
             "--taps" => out.taps = value(flag)?.parse().map_err(|_| "--taps must be a number")?,
             "--software" => out.software = true,
             "--silent" => out.silent = true,
+            "--renderer" => renderer = value(flag)?,
+            "--bloodshot" => checkout = Some(PathBuf::from(value(flag)?)),
+            "--shutter" => shutter = value(flag)?.parse().map_err(|_| "--shutter must be a number")?,
             "--pass" => out.pass = Pass::parse(&value(flag)?).ok_or("unknown --pass")?,
             "--param" => {
                 let v = value(flag)?;
@@ -125,6 +131,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
             other => return Err(format!("unknown flag: {other}")),
         }
     }
+    out.bloodshot = crate::bloodshot::Options::from_flags(&renderer, checkout, shutter)?;
     Ok(out)
 }
 
@@ -255,7 +262,7 @@ pub fn rendered_line(frames: u64, seconds: f64, out: &str) -> String {
 /// The `ffmpeg` this render spawned. Unless it finished, dropping it kills that process
 /// and removes what it wrote, so a render that fails or is stopped leaves no file that
 /// looks complete.
-struct Encoder {
+pub(crate) struct Encoder {
     child: Child,
     out: PathBuf,
     finished: bool,
@@ -290,9 +297,25 @@ impl Drop for Encoder {
     }
 }
 
+impl Encoder {
+    pub(crate) fn new(child: Child, out: PathBuf) -> Encoder {
+        Encoder { child, out, finished: false }
+    }
+
+    /// Wait for `ffmpeg` to finish, keeping the file only if it succeeded.
+    pub(crate) fn wait(mut self) -> Result<(), String> {
+        let status = self.child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
+        if !status.success() {
+            return Err(format!("ffmpeg exited with {status}"));
+        }
+        self.finished = true;
+        Ok(())
+    }
+}
+
 /// Files a render made, removed when it is dropped unless kept.
 #[derive(Default)]
-struct Scratch {
+pub(crate) struct Scratch {
     files: Vec<PathBuf>,
     keep: bool,
 }
@@ -315,6 +338,31 @@ fn mix_path() -> PathBuf {
     std::env::temp_dir().join(format!("studio-render-{}-{n}.wav", std::process::id()))
 }
 
+/// Mix the sound of `frames` film frames from `first` into a temp WAV that `scratch` removes.
+pub(crate) fn mix_sound(
+    film: &Film,
+    args: &RenderArgs,
+    anchors: &Anchors,
+    first: u64,
+    frames: u64,
+    scratch: &mut Scratch,
+    note: &mut dyn FnMut(&str),
+) -> Result<PathBuf, String> {
+    let started = Instant::now();
+    let from = first as f64 / FPS as f64;
+    let to = (first + frames) as f64 / FPS as f64;
+    // With the sound defaults underneath, as `studio sound` mixes: the film's params hold
+    // only its own, and synthesis alone would leave every fader up and nothing in the
+    // reverb.
+    let mix_params = sound::resolve_sound_params(film, &args.params);
+    let mix = sound::render_film_audio_span(film, &mix_params, anchors, from, to).map_err(|e| e.to_string())?;
+    let path = mix_path();
+    scratch.files.push(path.clone());
+    sound::write_wav(&path, &mix)?;
+    note(&format!("mixed sound in {:.1}s", started.elapsed().as_secs_f64()));
+    Ok(path)
+}
+
 pub fn run(args: &[String]) {
     if let Err(error) = run_result(args) {
         eprintln!("render: {error}");
@@ -329,12 +377,17 @@ fn run_result(args: &[String]) -> Result<(), String> {
     let film = Film::from_json(&source).map_err(|e| e.to_string())?;
     let mut twin = None;
     let (twin_slot, twin_path) = (&mut twin, args.twin.clone());
+    let mut shown = None;
     let rendered = render_film(
         &film,
         &args,
         move || Ok(twin_slot.insert(TwinSource::load(twin_path.as_deref())?).twin()),
         RenderHooks {
             frame: &mut |done, of| {
+                // Bloodshot asks again while it films, to hear whether to stop.
+                if shown.replace(done) == Some(done) {
+                    return true;
+                }
                 eprint!("\rrender frame {done}/{of}");
                 if done == of {
                     eprintln!();
@@ -380,6 +433,9 @@ fn render_film_inner<'t>(
     twin: impl FnOnce() -> Result<Twin<'t>, String>,
     hooks: RenderHooks,
 ) -> Result<Rendered, String> {
+    if let Some(options) = &args.bloodshot {
+        return crate::bloodshot::render(film, args, options, twin()?, hooks);
+    }
     let RenderHooks { frame: on_frame, note } = hooks;
     let params = film.resolve_params(&args.params).map_err(|e| e.to_string())?;
     let (width, height) = args.size;
@@ -417,22 +473,10 @@ fn render_film_inner<'t>(
     // Video carries the film's own mix unless --audio names a WAV or --silent drops it.
     // The mix is only the rendered frames' span; a WAV from --audio runs from film time 0.
     let clip_from = first as f64 / FPS as f64;
-    let clip_to = (first + frames) as f64 / FPS as f64;
     let mut scratch = Scratch::default();
     let mut mixed: Option<PathBuf> = None;
     if video && !args.silent && args.audio.is_none() {
-        let started = Instant::now();
-        // With the sound defaults underneath, as `studio sound` mixes: `params` holds only
-        // the film's own, and synthesis alone would leave every fader up and nothing in the
-        // reverb.
-        let mix_params = sound::resolve_sound_params(film, &args.params);
-        let mix = sound::render_film_audio_span(film, &mix_params, &twin.anchors(), clip_from, clip_to)
-            .map_err(|e| e.to_string())?;
-        let path = mix_path();
-        scratch.files.push(path.clone());
-        sound::write_wav(&path, &mix)?;
-        note(&format!("mixed sound in {:.1}s", started.elapsed().as_secs_f64()));
-        mixed = Some(path);
+        mixed = Some(mix_sound(film, args, &twin.anchors(), first, frames, &mut scratch, note)?);
     }
     let audio = if args.silent { None } else { args.audio.clone().or_else(|| mixed.clone()) };
 

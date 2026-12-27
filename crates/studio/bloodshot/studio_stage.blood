@@ -1,0 +1,410 @@
+/// studio's film stage, drawn by Bloodshot. studio writes a job folder and runs this film with
+/// STUDIO_JOB naming it (see docs/bloodshot.md and crates/studio/src/bloodshot.rs):
+///
+///   job.txt     width height frames layers titles
+///   frames.txt  per frame: bloom, the film frames a shutter may blend (from, to), and the
+///               part of the twin the camera sees (u0 v0 du dv)
+///   frames.png  one row per film frame, one f32 per texel (little-endian RGBA), for the kernel
+///   lifts.txt   one line per frame: 14 numbers per raised layer, in output px
+///   twin.mp4    what the window shows, one picture per film frame
+///   liftN.mov   each raised layer with alpha
+///   titles.mov  the title cards with alpha
+namespace bloodshot.studio_stage
+
+/// Film frames per second (`film::FPS`).
+priv const FPS: u64 = 24u64
+/// Numbers per frame in frames.txt.
+priv const FRAME_FIELDS: u64 = 7u64
+/// Numbers per raised layer in lifts.txt.
+priv const LIFT_FIELDS: u64 = 14u64
+
+/// The stage of `crates/stage/shaders` in one kernel: floor, window, depth of field and grade.
+/// The snapshot holds the visible part of the twin, stretched over the whole canvas.
+priv const MSL: str = "
+inline float num(texture2d<float> d, uint i, uint row) {
+    float4 c = d.read(uint2(i, row));
+    uint v = uint(c.x * 255.0f + 0.5f) | (uint(c.y * 255.0f + 0.5f) << 8) | (uint(c.z * 255.0f + 0.5f) << 16) | (uint(c.w * 255.0f + 0.5f) << 24);
+    return as_type<float>(v);
+}
+struct Stage {
+    float u0; float v0; float du; float dv;
+    float3 eye; float3 right; float3 up; float3 fwd;
+    float tanx; float tany; float lift; float focus; float focal_pt; float focal_mm; float aperture;
+    float lx; float lz; float sigma; float edge; float peak;
+    float exposure; float shoulder; float vignette; float grain; float fade; float subpixel; float sheen; float frame;
+    float w; float h;
+    uint stride; uint taps;
+};
+inline float pick(texture2d<float> d, uint i, uint a, uint b, float f) { return mix(num(d, i, a), num(d, i, b), f); }
+inline float3 pick3(texture2d<float> d, uint i, uint a, uint b, float f) {
+    return float3(pick(d, i, a, b, f), pick(d, i + 1, a, b, f), pick(d, i + 2, a, b, f));
+}
+inline float sdf_window(float2 p) {
+    float2 q = abs(p) - float2(708.0f, 438.0f);
+    return length(max(q, float2(0.0f))) + min(max(q.x, q.y), 0.0f) - 12.0f;
+}
+inline float pool_at(thread Stage &s, float2 p) {
+    float2 q = p - float2(s.lx, s.lz);
+    float g = exp(-dot(q, q) / (2.0f * s.sigma * s.sigma));
+    return mix(s.edge, s.peak, g);
+}
+inline float3 ray(thread Stage &s, float2 px) {
+    float nx = px.x / s.w * 2.0f - 1.0f;
+    float ny = 1.0f - px.y / s.h * 2.0f;
+    return normalize(s.fwd + s.right * (nx * s.tanx) + s.up * (ny * s.tany));
+}
+inline float3 texel(device const uchar4 *src, thread Stage &s, float2 uv) {
+    float2 g = float2((uv.x - s.u0) / s.du * s.w, (uv.y - s.v0) / s.dv * s.h) - 0.5f;
+    g = clamp(g, float2(0.0f), float2(s.w - 1.001f, s.h - 1.001f));
+    int2 b = int2(g);
+    float2 f = g - float2(b);
+    uint i = uint(b.y) * s.stride + uint(b.x);
+    float4 m = mix(mix(float4(src[i]), float4(src[i + 1]), f.x), mix(float4(src[i + s.stride]), float4(src[i + s.stride + 1]), f.x), f.y);
+    return bm_to_lin(float3(m.z, m.y, m.x) / 255.0f);
+}
+inline float3 subpixel_mask(float2 f, float2 foot) {
+    float aar = max(0.5f * foot.y, 0.0001f);
+    float rows = smoothstep(0.07f - aar, 0.07f + aar, f.y) * (1.0f - smoothstep(0.93f - aar, 0.93f + aar, f.y));
+    float stripe = floor(f.x * 3.0f);
+    float lx = f.x * 3.0f - stripe;
+    float aa = max(1.5f * foot.x, 0.0001f);
+    float lit = smoothstep(0.055f - aa, 0.055f + aa, lx) * (1.0f - smoothstep(0.945f - aa, 0.945f + aa, lx)) * rows;
+    float3 ch = stripe < 1.0f ? float3(1.0f, 0.0f, 0.0f) : (stripe < 2.0f ? float3(0.0f, 1.0f, 0.0f) : float3(0.0f, 0.0f, 1.0f));
+    return ch * lit * 3.3783784f + float3(0.06f);
+}
+inline float4 under_window(thread Stage &s, float3 dir) {
+    float ts = (s.lift - 5.0f - s.eye.y) / dir.y;
+    float3 side = s.eye + dir * ts;
+    if (sdf_window(side.xz) < 0.0f) {
+        float3 rim = bm_to_lin(float3(26.0f, 24.0f, 22.0f) / 255.0f) * pool_at(s, side.xz);
+        return float4(rim, ts);
+    }
+    float tf = -s.eye.y / dir.y;
+    float3 p = s.eye + dir * tf;
+    float penumbra = 10.0f + s.lift * 1.6f;
+    float inside = 1.0f - smoothstep(-penumbra, penumbra, sdf_window(p.xz));
+    float contact = 1.0f - inside * 0.8f * exp(-s.lift / 300.0f);
+    float falloff = clamp(exp(-max(length(p.xz) - 500.0f, 0.0f) / 1500.0f), 0.0f, 1.0f);
+    float3 floor_rgb = bm_to_lin(float3(15.0f, 14.0f, 13.0f) / 255.0f) * pool_at(s, p.xz) * contact * falloff;
+    return float4(floor_rgb, tf);
+}
+inline float2 uv_at(thread Stage &s, float2 px) {
+    float3 dir = ray(s, px);
+    float t = (s.lift - s.eye.y) / min(dir.y, -0.00001f);
+    float3 p = s.eye + dir * t;
+    return float2((p.x + 720.0f) / 1440.0f, (p.z + 450.0f) / 900.0f);
+}
+inline float4 scene(device const uchar4 *src, thread Stage &s, float2 px, float detail) {
+    float3 dir = ray(s, px);
+    if (dir.y > -0.00001f) {
+        return float4(0.0f, 0.0f, 0.0f, 60000.0f);
+    }
+    float t = (s.lift - s.eye.y) / dir.y;
+    float3 p = s.eye + dir * t;
+    float2 uv = float2((p.x + 720.0f) / 1440.0f, (p.z + 450.0f) / 900.0f);
+    float d = sdf_window(p.xz);
+    float2 foot = float2(1.0f, 1.0f);
+    float world = 1.0f;
+    if (detail > 0.5f) {
+        float2 dx = (uv_at(s, px + float2(1.0f, 0.0f)) - uv) * float2(2880.0f, 1800.0f);
+        float2 dy = (uv_at(s, px + float2(0.0f, 1.0f)) - uv) * float2(2880.0f, 1800.0f);
+        foot = abs(dx) + abs(dy);
+        world = max(length(dx), length(dy)) * 0.5f;
+    }
+    float cover = clamp(0.5f - d / max(world, 0.0001f), 0.0f, 1.0f);
+    if (cover <= 0.0f) {
+        return under_window(s, dir);
+    }
+    float2 tp = uv * float2(2880.0f, 1800.0f);
+    float2 at = uv;
+    if (detail > 0.5f) {
+        float2 snap = float2(1.0f) - smoothstep(float2(0.5f), float2(1.0f), foot);
+        at = mix(uv, (floor(tp) + 0.5f) / float2(2880.0f, 1800.0f), snap);
+    }
+    float3 colour = texel(src, s, at);
+    if (detail > 0.5f) {
+        float fac = (1.0f - smoothstep(0.1f, 0.3f, max(foot.x, foot.y))) * s.subpixel;
+        if (fac > 0.0f) {
+            colour = mix(colour, colour * subpixel_mask(tp - floor(tp), foot), fac);
+        }
+    }
+    float pool = pool_at(s, p.xz);
+    colour *= pool;
+    float fresnel = pow(clamp(1.0f + dir.y, 0.0f, 1.0f), 4.0f);
+    colour += float3(s.sheen * fresnel * pool);
+    float2 pt = uv * float2(1440.0f, 900.0f);
+    float edge = min(min(pt.x, 1440.0f - pt.x), min(pt.y, 900.0f - pt.y));
+    colour += float3(0.012f * (1.0f - smoothstep(0.0f, 1.6f, edge)) * pool);
+    if (cover >= 1.0f) {
+        return float4(colour, t);
+    }
+    float4 under = under_window(s, dir);
+    return float4(mix(under.rgb, colour, cover), cover > 0.5f ? t : under.a);
+}
+inline float coc_px(thread Stage &s, float dist) {
+    float ratio = s.focal_pt * (dist - s.focus) / ((s.focus - s.focal_pt) * max(dist, 1.0f));
+    float px = s.aperture * s.focal_mm * ratio * (s.w / 36.0f);
+    return clamp(px, -0.045f * s.h, 0.045f * s.h);
+}
+inline float hash3(float2 xy, float z) {
+    float3 p = fract(float3(xy.x * 0.1031f, xy.y * 0.103f, z * 0.0973f));
+    p += dot(p, p.yzx + 33.33f);
+    return fract((p.x + p.y) * p.z);
+}
+inline float filmic(float x, float k) { return x <= 0.0f ? 0.0f : (x * (1.0f + k)) / (1.0f + k * x); }
+kernel void studio_stage(device uchar4 *img [[buffer(0)]],
+                         constant BmCustomUni &u [[buffer(1)]],
+                         device const uchar4 *src [[buffer(2)]],
+                         texture2d<float> data [[texture(0)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    uint idx = (u.y0 + gid.y) * u.stride + (u.x0 + gid.x);
+    float2 px = float2(float(u.x0 + gid.x) + 0.5f, float(u.y0 + gid.y) + 0.5f);
+    uint held = uint(u.params[1]);
+    float row = clamp(u.params[0], 0.0f, float(data.get_height() - 1));
+    uint a = uint(row);
+    uint b = min(a + 1, data.get_height() - 1);
+    float f = row - float(a);
+    Stage s;
+    s.u0 = num(data, 0, held); s.v0 = num(data, 1, held); s.du = num(data, 2, held); s.dv = num(data, 3, held);
+    s.eye = pick3(data, 4, a, b, f);
+    s.right = normalize(pick3(data, 7, a, b, f));
+    s.up = normalize(pick3(data, 10, a, b, f));
+    s.fwd = normalize(pick3(data, 13, a, b, f));
+    s.tanx = pick(data, 16, a, b, f); s.tany = pick(data, 17, a, b, f);
+    s.lift = pick(data, 18, a, b, f); s.focus = pick(data, 19, a, b, f);
+    s.focal_pt = pick(data, 20, a, b, f); s.focal_mm = pick(data, 21, a, b, f); s.aperture = pick(data, 22, a, b, f);
+    s.lx = pick(data, 23, a, b, f); s.lz = pick(data, 24, a, b, f); s.sigma = pick(data, 25, a, b, f);
+    s.edge = pick(data, 26, a, b, f); s.peak = pick(data, 27, a, b, f);
+    s.exposure = pick(data, 28, a, b, f); s.shoulder = pick(data, 29, a, b, f); s.vignette = pick(data, 30, a, b, f);
+    s.grain = pick(data, 31, a, b, f); s.fade = pick(data, 32, a, b, f);
+    s.subpixel = pick(data, 33, a, b, f); s.sheen = pick(data, 34, a, b, f);
+    s.frame = num(data, 35, held);
+    s.taps = uint(num(data, 36, held));
+    s.w = float(u.w); s.h = float(u.h);
+    s.stride = u.stride;
+
+    float4 centre = scene(src, s, px, 1.0f);
+    float3 c = centre.rgb;
+    float radius = max(abs(coc_px(s, centre.a)), 1.0f);
+    if (radius > 1.5f) {
+        float2 gl = float2(px.x, s.h - px.y);
+        float jitter = hash3(gl, 1.0f) * 6.2831853f;
+        float cj = cos(jitter);
+        float sj = sin(jitter);
+        float3 acc = c;
+        float norm = 1.0f;
+        for (uint i = 0; i < s.taps; i++) {
+            float r = sqrt((float(i) + 0.5f) / float(s.taps));
+            float theta = float(i) * 2.3999632f;
+            float2 spiral = float2(r * cos(theta), -r * sin(theta));
+            float2 rt = float2(spiral.x * cj - spiral.y * sj, spiral.x * sj + spiral.y * cj);
+            float dist = r * radius;
+            float4 tap = scene(src, s, px + float2(rt.x, -rt.y) * radius, 0.0f);
+            float cover = clamp((abs(coc_px(s, tap.a)) - dist) / 1.5f, 0.0f, 1.0f);
+            acc += tap.rgb * cover;
+            norm += clamp((radius - dist) / 1.5f, 0.0f, 1.0f);
+        }
+        c = acc / norm;
+    }
+
+    c *= s.exposure;
+    c = float3(filmic(c.x, s.shoulder), filmic(c.y, s.shoulder), filmic(c.z, s.shoulder));
+    float2 q = float2(px.x / s.w - 0.5f, px.y / s.h - 0.5f);
+    q.x *= s.w / s.h;
+    c *= 1.0f - s.vignette * smoothstep(0.5f, 1.05f, length(q) * 2.0f);
+    c = bm_to_srgb(clamp(c, 0.0f, 1.0f));
+    float2 gl = float2(px.x, s.h - px.y);
+    c += float3((hash3(gl, fmod(s.frame, 2048.0f)) - 0.5f) * s.grain * 0.5f);
+    c *= 1.0f - s.fade;
+    float3 out8 = clamp(c, 0.0f, 1.0f) * 255.0f + 0.5f;
+    img[idx] = uchar4(uchar(out8.z), uchar(out8.y), uchar(out8.x), 255);
+}
+"
+
+pub struct Job {
+    pub dir: str
+    pub width: u32
+    pub height: u32
+    pub frames: u64
+    pub layers: u64
+    pub titles: bool
+    /// lifts.txt, flat: frames × layers × LIFT_FIELDS.
+    pub lifts: Vec<f32>
+    /// frames.txt, flat: frames × FRAME_FIELDS.
+    pub per: Vec<f32>
+}
+
+pub struct Rig {
+    pub job: Job
+    pub twin: bloodshot.VideoPlate
+    pub raised: Vec<bloodshot.VideoPlate>
+    pub titles: Vec<bloodshot.VideoPlate>
+    pub shade: bloodshot.gpu.ShaderId
+}
+
+/// Field `k` of raised layer `layer` at fractional film frame `row`.
+priv fn lift_at(job: Job, row: f32, layer: u64, k: u64) -> f32 {
+    let last = job.frames - 1u64
+    let a = std.num.min(row.to_u64(), last)
+    let b = std.num.min(a + 1u64, last)
+    let f = row - a.to_f32()
+    let at = a * job.layers * LIFT_FIELDS + layer * LIFT_FIELDS + k
+    let next = b * job.layers * LIFT_FIELDS + layer * LIFT_FIELDS + k
+    job.lifts[at] * (1.0 - f) + job.lifts[next] * f
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let last = r.job.frames - 1u64
+        let held = std.num.min(sample.frame, last)
+        let base = held * FRAME_FIELDS
+        // Shutter taps fall between film frames; the camera moves with them, the twin holds.
+        // They never blend across a cut.
+        let t = (sample.t_ns.to_f64() * 24.0 / 1_000_000_000.0).to_f32()
+        let row = std.num.min(std.num.max(t, r.job.per[base + 1u64]), r.job.per[base + 2u64])
+        let at = held * 1_000_000_000u64 / FPS + 1_000_000u64
+        let w = r.job.width.to_f32()
+        let h = r.job.height.to_f32()
+        let full = ui.Rect.new(0.0, 0.0, w, h)
+
+        let black = ui.Color.srgb(0u8, 0u8, 0u8, 1.0)
+        let root_st = v.style(ui.Style { bg: .Some(black) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            // The kernel reads the twin from the canvas, so stretch the part it needs over all of it.
+            let u0 = r.job.per[base + 3u64]
+            let v0 = r.job.per[base + 4u64]
+            let du = r.job.per[base + 5u64]
+            let dv = r.job.per[base + 6u64]
+            let shown = ui.Rect.new(0.0 - u0 / du * w, 0.0 - v0 / dv * h, w / du, h / dv)
+            stage.bleed_begin(v)
+            stage.video(r.twin, at, shown, 1.0)
+            stage.bleed_end(v)
+            let params = bloodshot.gpu.CustomParams.zero().set(0, row).set(1, held.to_f32())
+            stage.shader(full, r.shade.stamp(params), 0.0, 1.0)
+
+            let bloom = r.job.per[base]
+            if bloom > 0.0 {
+                stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                    bloom_threshold: 0.86, bloom_intensity: bloom, bloom_radius_px: 24.0 * h / 1080.0
+                    ..bloodshot.gpu.CinemaGrade.none()
+                })
+            }
+
+            for layer in 0..r.job.layers {
+                if lift_at(r.job, held.to_f32(), layer, 0) > 0.5 {
+                    let x0 = lift_at(r.job, row, layer, 1)
+                    let y0 = lift_at(r.job, row, layer, 2)
+                    let x1 = lift_at(r.job, row, layer, 3)
+                    let y1 = lift_at(r.job, row, layer, 4)
+                    let x2 = lift_at(r.job, row, layer, 5)
+                    let y2 = lift_at(r.job, row, layer, 6)
+                    let x3 = lift_at(r.job, row, layer, 7)
+                    let y3 = lift_at(r.job, row, layer, 8)
+                    // Drawn near its size on screen, so the pin resamples it by about one.
+                    let sw = std.num.min(std.num.max(std.f32.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)), 2.0), w)
+                    let sh = std.num.min(std.num.max(std.f32.sqrt((x3 - x0) * (x3 - x0) + (y3 - y0) * (y3 - y0)), 2.0), h)
+                    let src = ui.Rect.new(0.0, 0.0, sw, sh)
+                    let dx = lift_at(r.job, row, layer, 10)
+                    let dy = lift_at(r.job, row, layer, 11)
+                    let soft = lift_at(r.job, row, layer, 12)
+                    let shade = lift_at(r.job, row, layer, 13)
+                    stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity().blurred(lift_at(r.job, row, layer, 9)))
+                    stage.video(r.raised[layer], at, src, 1.0)
+                    stage.layer_effect(bloodshot.gpu.LayerEffect.corner_pin(src, [
+                        ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), ui.canvas.Pt.new(x3, y3),
+                    ]))
+                    stage.layer_effect(bloodshot.gpu.LayerEffect.drop_shadow(bloodshot.gpu.DropShadow {
+                        radius_px: soft, dx_px: dx, dy_px: dy, tint: ui.Color.from_rgb(0u32, shade)
+                    }))
+                    stage.layer_end(v)
+                }
+            }
+
+            for plate in r.titles {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+                stage.video(plate, at, full, 1.0)
+                stage.layer_end(v)
+            }
+        }
+    }
+}
+
+priv fn numbers(path: str) -> Vec<f32> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        e => { fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot read $path") }
+    }
+    let out: Vec<f32> = Vec.new()
+    for line in text.lines() {
+        for word in line.split(" ") {
+            if word.len > 0 {
+                let n = std.num.parse_f64(word) ?? fail bloodshot.err(bloodshot.ErrorKind.Io, "$path: bad number '$word'")
+                out.push(n.to_f32())
+            }
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try {
+            let dir = std.sys.Env.var("STUDIO_JOB") ?? fail bloodshot.err(bloodshot.ErrorKind.Io, "STUDIO_JOB names no job folder; studio runs this film")
+            let head = numbers("$dir/job.txt")?
+            if head.len() < 5u64 { fail bloodshot.err(bloodshot.ErrorKind.Io, "$dir/job.txt is incomplete") }
+            let job = Job {
+                dir: dir.clone()
+                width: head[0].to_u32(), height: head[1].to_u32()
+                frames: head[2].to_u64(), layers: head[3].to_u64(), titles: head[4] > 0.5
+                lifts: numbers("$dir/lifts.txt")?, per: numbers("$dir/frames.txt")?
+            }
+            if job.lifts.len() < job.frames * job.layers * LIFT_FIELDS || job.per.len() < job.frames * FRAME_FIELDS {
+                fail bloodshot.err(bloodshot.ErrorKind.Io, "$dir holds fewer frames than job.txt says")
+            }
+            let twin = bloodshot.VideoSource.open("$dir/twin.mp4")?
+            defer twin.close()
+            open_layers(move job, twin.plate(), Vec.new())?
+        } catch {
+            e => { std.sys.Stdio.eprintln("studio_stage: ${e.detail}"); 1u8 }
+        }
+    }
+}
+
+/// Open the raised layers one call at a time, so each is closed on every way out.
+priv fn open_layers(move job: Job, twin: bloodshot.VideoPlate, move raised: Vec<bloodshot.VideoPlate>) -> u8 needs { bloodshot.FilmHost } fails { bloodshot.Error } {
+    if raised.len() < job.layers {
+        let n = raised.len()
+        let source = bloodshot.VideoSource.open("${job.dir}/lift$n.mov")?
+        defer source.close()
+        raised.push(source.plate())
+        return open_layers(move job, twin, move raised)?
+    }
+    if job.titles {
+        let source = bloodshot.VideoSource.open("${job.dir}/titles.mov")?
+        defer source.close()
+        let titles: Vec<bloodshot.VideoPlate> = Vec.new()
+        titles.push(source.plate())
+        return run(move job, twin, move raised, move titles)?
+    }
+    run(move job, twin, move raised, Vec.new())?
+}
+
+priv fn run(move job: Job, twin: bloodshot.VideoPlate, move raised: Vec<bloodshot.VideoPlate>, move titles: Vec<bloodshot.VideoPlate>) -> u8 needs { bloodshot.FilmHost } fails { bloodshot.Error } {
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let shade = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "studio", entry: "studio_stage", msl: MSL, data_map: "${job.dir}/frames.png" })?
+    let duration = job.frames * 1_000_000_000u64 / FPS
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Film")
+    seq.seek(duration)
+    bloodshot.run_cli(bloodshot.Scene<Rig> {
+        title: "studio", duration_ns: duration, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(job.width), height_px: bloodshot.EvenPx(job.height)
+            scale: bloodshot.BackingScale.OneX, fps: bloodshot.Fps(24u32)
+            shutter_samples: bloodshot.SubSamples(1u8)
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: Rig { job: move job, twin, raised: move raised, titles: move titles, shade }
+        shaders: move shaders
+        audio: []
+    })
+}

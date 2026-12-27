@@ -100,6 +100,8 @@ struct RawShot {
     set: BTreeMap<String, RawValue>,
     #[serde(default)]
     titles: Vec<RawTitle>,
+    #[serde(default)]
+    lifts: Vec<RawLift>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,6 +118,13 @@ struct RawTitle {
     text: String,
     opacity: RawValue,
     style: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLift {
+    anchor: String,
+    height: RawValue,
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,6 +222,14 @@ pub struct Title {
     pub style: String,
 }
 
+/// Raises a copy's `data-anchor` element off the window by `height` pt. Only the
+/// Bloodshot renderer draws it.
+#[derive(Clone, Debug)]
+pub struct Lift {
+    pub anchor: String,
+    pub height: Expr,
+}
+
 #[derive(Clone, Debug)]
 pub struct Shot {
     pub id: String,
@@ -224,6 +241,7 @@ pub struct Shot {
     pub defs: BTreeMap<String, Expr>,
     pub set: Fields,
     pub titles: Vec<Title>,
+    pub lifts: Vec<Lift>,
 }
 
 #[derive(Clone, Debug)]
@@ -427,6 +445,17 @@ impl Film {
                     })
                 })
                 .collect::<Result<_, Problem>>()?;
+            let lifts = s
+                .lifts
+                .iter()
+                .enumerate()
+                .map(|(j, l)| {
+                    Ok(Lift {
+                        anchor: l.anchor.clone(),
+                        height: compile_value(&l.height, &format!("{at}.lifts[{j}].height"))?,
+                    })
+                })
+                .collect::<Result<_, Problem>>()?;
             shots.push(Shot {
                 id: s.id.clone(),
                 name: s.name.clone().unwrap_or_else(|| s.id.clone()),
@@ -436,6 +465,7 @@ impl Film {
                 defs: compile_defs(&s.defs, &format!("{at}.defs"))?,
                 set: compile_fields(&s.set, &format!("{at}.set"))?,
                 titles,
+                lifts,
             });
         }
         let mut poses = BTreeMap::new();

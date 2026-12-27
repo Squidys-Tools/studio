@@ -497,3 +497,35 @@ fn animated_elements_play_their_map_only_while_shown() {
     // spin changes at frames 6, 12 and 18; the panel opens at frame 24, where badge shows 3.
     assert_eq!(rasters, 5, "one upload per visible change");
 }
+
+/// What `--renderer bloodshot` relies on: the raised elements stacked back on the window
+/// give the frame, sprites, typed text and pointer included. A raised element is drawn over
+/// the rest, so the toast that overlaps the search bar is raised with it, above it.
+#[test]
+fn lifted_layers_stack_back_into_the_frame() {
+    let (mut player, film, params) = inkling_player();
+    for (t, names) in [(16.75, vec!["search-bar", "capture-toast"]), (21.2, vec!["hero-card", "search-bar"])] {
+        let (frame, script) = eval(&player, &film, &params, t);
+        let whole = player.frame(&frame, &script);
+        let names: Vec<String> = names.into_iter().map(String::from).collect();
+        let split = player.frame_lifted(&frame, &script, &names).unwrap();
+        assert_eq!(split.layers.len(), names.len());
+        let mut stacked = split.window.rgba.as_ref().clone();
+        for layer in &split.layers {
+            let b = layer.border_box;
+            assert!(b[2] > b[0] && b[3] > b[1], "layer box at {t}s: {b:?}");
+            for (under, over) in stacked.chunks_exact_mut(4).zip(layer.raster.rgba.chunks_exact(4)) {
+                let keep = 255 - u32::from(over[3]);
+                for c in 0..4 {
+                    under[c] = (u32::from(over[c]) + (u32::from(under[c]) * keep + 127) / 255).min(255) as u8;
+                }
+            }
+        }
+        assert_ne!(split.window.rgba.as_ref(), whole.rgba.as_ref(), "nothing was lifted at {t}s");
+        let off = stacked.iter().zip(whole.rgba.iter()).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+        assert!(off * 1000 < stacked.len(), "{off} channels differ at {t}s");
+    }
+    let (frame, script) = eval(&player, &film, &params, 21.2);
+    let error = player.frame_lifted(&frame, &script, &["no-such".to_string()]).err().unwrap();
+    assert!(error.contains("no-such"), "{error}");
+}

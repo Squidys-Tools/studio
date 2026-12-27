@@ -8,6 +8,6 @@ pub mod expr;
 pub mod model;
 
 pub use eval::{
-    Anchors, ClickState, Frame, ScriptState, check, cues, script_at, state_at, timings,
+    Anchors, ClickState, Frame, LiftState, ScriptState, check, cues, script_at, state_at, timings,
 };
 pub use model::{FPS, Film, Problem};

@@ -13,11 +13,13 @@ A film is JSON. Every value is a number, an expression string, or `[x, y]`. Keys
 | `base` | A value for every frame state field. A shot changes only what it names. |
 | `modifiers` | Applied after the shot to one field each, reading the shot's result as `value`, e.g. a slow drift `value - 4 * t`. |
 | `poses` | Named bundles of fields. `extends` inherits another pose; a missing field falls back to `base`. |
-| `shots` | `id`, `start`, then a `pose` or a `move` (`from`, `to`, `k`), plus `set`, `defs` and `titles`. A shot ends where the next starts. |
+| `shots` | `id`, `start`, then a `pose` or a `move` (`from`, `to`, `k`), plus `set`, `defs`, `titles` and `lifts`. A shot ends where the next starts. |
 | `cues` | Sound cues on film time. Typing and key presses in `script` add `keys` cues themselves. |
 | `script` | What happens in the copy: `pointer`, `click`, `type`, `key`, `capture`, `scroll`, `navigate`, each at a time. |
 
 A `move` lerps every field either pose sets by `k`, so one ease drives camera, light and blur together. `set` overrides any field for the shot.
+
+A shot's `lifts` raise elements of the copy off the window: `{ "anchor": "hero-card", "height": "rise" }` floats the element with `data-anchor="hero-card"` that many pt above it, with its own shadow and focus. `height` is an expression like any other. Only the Bloodshot renderer draws lifts (`docs/bloodshot.md`); the Vulkan stage shows the element in place.
 
 
 ## Script state
