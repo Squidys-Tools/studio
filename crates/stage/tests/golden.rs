@@ -2,7 +2,7 @@
 //! `cargo test --release -p stage --test golden` to regenerate `fixtures/stage/*.png`.
 
 use film::{Anchors, Film, FPS, state_at};
-use stage::{Options, Pass, Stage, StageState};
+use stage::{Lift, MAX_LIFTS, Options, Pass, Stage, StageState};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -94,4 +94,39 @@ fn inkling_title_and_focus_invariants() {
     assert!(!frame.titles.is_empty());
     let pixels = render_at(&mut stage, &film, t, Pass::Final);
     assert!(pixels.chunks_exact(4).any(|p| p[..3].iter().map(|&c| u32::from(c)).sum::<u32>() > 30));
+}
+
+#[test]
+fn a_raised_element_floats_over_the_window_with_a_shadow() {
+    let (w, h) = (320, 180);
+    let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 4, software: true }).unwrap();
+    stage.set_twin(&vec![160; 2880 * 1800 * 4], 2880, 1800).unwrap();
+    let film = film();
+    let params = film.resolve_params(&BTreeMap::new()).unwrap();
+    let mut state = StageState::from(&state_at(&film, 12.0, &params, &Anchors::default()).unwrap());
+    state.blur = 0.0;
+    state.grain = 0.0;
+    let flat = stage.render(&state).unwrap();
+
+    // A red 400 x 300 pt element in the middle of the window.
+    let lift = |height| Lift {
+        rgba: [200, 0, 0, 255].repeat(800 * 600),
+        origin: [1040, 600],
+        size: [800, 600],
+        border_box: [1040.0, 600.0, 1840.0, 1200.0],
+        height,
+    };
+    stage.set_lifts(vec![lift(80.0)]).unwrap();
+    let raised = stage.render(&state).unwrap();
+    let pixels = || flat.chunks_exact(4).zip(raised.chunks_exact(4));
+    let red = pixels().filter(|(_, r)| r[0] > 60 && r[1] < 20).count();
+    assert!(red > 500, "the raised element is not drawn: {red} red pixels");
+    let shaded = pixels()
+        .filter(|(f, r)| r[1] > 20 && u16::from(r[1]) + 8 < u16::from(f[1]))
+        .count();
+    assert!(shaded > 100, "no shadow on the window: {shaded} darkened pixels");
+
+    stage.set_lifts(Vec::new()).unwrap();
+    assert!(stage.render(&state).unwrap() == flat, "a cleared element is still drawn");
+    assert!(stage.set_lifts((0..=MAX_LIFTS).map(|_| lift(1.0)).collect()).is_err());
 }

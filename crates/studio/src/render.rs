@@ -1,7 +1,7 @@
 //! `studio render`: offline film rendering through the stage and ffmpeg.
 
 use film::{Anchors, Film, FPS, script_at, state_at};
-use stage::{Options, Pass, Stage, StageState};
+use stage::{Lift, Options, Pass, Stage, StageState};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::play::{CopyPlayer, CopyProfile};
+use crate::play::{CopyPlayer, CopyProfile, LiftedLayer};
 use crate::raster::{Raster, write_png};
 
 pub struct RenderArgs {
@@ -204,14 +204,39 @@ impl Twin<'_> {
         }
     }
 
-    fn frame(&mut self, film: &Film, frame: &film::Frame, params: &BTreeMap<String, f64>) -> Result<Option<Raster>, String> {
+    /// The window's picture, and the elements the shot's `lifts` raise off it. A still or
+    /// absent twin has nothing to raise.
+    fn frame(
+        &mut self,
+        film: &Film,
+        frame: &film::Frame,
+        params: &BTreeMap<String, f64>,
+    ) -> Result<(Option<Raster>, Vec<Lift>), String> {
         let anchors = self.anchors();
         match self {
-            Twin::None => Ok(None),
-            Twin::Still(raster) => Ok(Some(raster.clone())),
+            Twin::None => Ok((None, Vec::new())),
+            Twin::Still(raster) => Ok((Some(raster.clone()), Vec::new())),
             Twin::Copy { player, .. } => {
                 let script = script_at(film, frame.t, params, &anchors).map_err(|e| e.to_string())?;
-                Ok(Some(player.frame(frame, &script)))
+                let (names, heights): (Vec<String>, Vec<f64>) = frame
+                    .lifts
+                    .iter()
+                    .filter(|l| l.height > MIN_LIFT)
+                    .map(|l| (l.anchor.clone(), l.height))
+                    .unzip();
+                if names.is_empty() {
+                    return Ok((Some(player.frame(frame, &script)), Vec::new()));
+                }
+                let split = player.frame_lifted(frame, &script, &names)?;
+                let lifts = split
+                    .layers
+                    .iter()
+                    .zip(heights)
+                    // An element that is not on screen has no box.
+                    .filter(|(layer, _)| layer.border_box[2] > layer.border_box[0])
+                    .map(|(layer, height)| cut_out(layer, height))
+                    .collect();
+                Ok((Some(split.window), lifts))
             }
         }
     }
@@ -222,6 +247,36 @@ impl Twin<'_> {
             _ => CopyProfile::default(),
         }
     }
+}
+
+/// A lift lower than this, in pt, is drawn as part of the window.
+pub(crate) const MIN_LIFT: f64 = 0.05;
+/// Room kept round a raised element for what it paints outside its box, in copy pt.
+const LIFT_MARGIN: f64 = 24.0;
+
+/// Where to cut a raised element out of its full-size layer: `[x, y, width, height]` in
+/// device px, with even sides.
+pub(crate) fn lift_crop(border_box: [f64; 4], width: u32, height: u32) -> [u32; 4] {
+    let margin = LIFT_MARGIN * f64::from(TWIN_SCALE);
+    let edge = |v: f64, max: u32| v.clamp(0.0, f64::from(max)) as u32;
+    let x = edge((border_box[0] - margin).floor(), width - 2);
+    let y = edge((border_box[1] - margin).floor(), height - 2);
+    let w = (edge((border_box[2] + margin).ceil(), width).saturating_sub(x).max(2) + 1) & !1;
+    let h = (edge((border_box[3] + margin).ceil(), height).saturating_sub(y).max(2) + 1) & !1;
+    [x, y, w.min(width - x), h.min(height - y)]
+}
+
+fn cut_out(layer: &LiftedLayer, height: f64) -> Lift {
+    let raster = &layer.raster;
+    let [x, y, w, h] = lift_crop(layer.border_box, raster.width, raster.height);
+    let rgba = (y..y + h)
+        .flat_map(|row| {
+            let at = ((row * raster.width + x) * 4) as usize;
+            &raster.rgba[at..at + w as usize * 4]
+        })
+        .copied()
+        .collect();
+    Lift { rgba, origin: [x, y], size: [w, h], border_box: layer.border_box, height }
 }
 
 pub const TWIN_WIDTH: u32 = 1440;
@@ -493,13 +548,14 @@ fn render_film_inner<'t>(
         profile.state += state_elapsed;
         // The player hands back the same buffer while the copy is unchanged; upload only new ones.
         let copy_start = Instant::now();
-        let raster = twin.frame(film, &frame, &params)?;
+        let (raster, lifts) = twin.frame(film, &frame, &params)?;
         let copy_elapsed = copy_start.elapsed();
         let copy_ms = copy_elapsed.as_secs_f64() * 1000.0;
         profile.copy += copy_elapsed;
         let mut upload_ms = 0.0;
         if let Some(raster) = raster
-            && !uploaded.as_ref().is_some_and(|last| Arc::ptr_eq(last, &raster.rgba))
+            // By value: splitting off raised elements composes a new buffer every frame.
+            && uploaded.as_ref() != Some(&raster.rgba)
         {
             let upload_start = Instant::now();
             stage.set_twin(&raster.rgba, raster.width, raster.height).map_err(|e| e.to_string())?;
@@ -509,6 +565,10 @@ fn render_film_inner<'t>(
             profile.uploads += 1;
             uploaded = Some(raster.rgba);
         }
+        // Every frame, so a reused stage does not keep another render's.
+        let lift_start = Instant::now();
+        stage.set_lifts(lifts).map_err(|e| e.to_string())?;
+        profile.upload += lift_start.elapsed();
         let titles_start = Instant::now();
         let key = crate::titles::key(&frame.titles, width, height);
         if titles_key.as_ref() != Some(&key) {

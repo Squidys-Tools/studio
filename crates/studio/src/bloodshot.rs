@@ -20,14 +20,12 @@ use crate::play::LiftedFrame;
 use crate::raster::Raster;
 use crate::render::{
     EncodePlan, Encoder, RenderArgs, RenderHooks, Rendered, STOPPED, Scratch, TWIN_HEIGHT, TWIN_SCALE,
-    TWIN_WIDTH, Twin, ffmpeg_args, frame_range, mix_sound,
+    TWIN_WIDTH, Twin, ffmpeg_args, frame_range, lift_crop, mix_sound, MIN_LIFT,
 };
 
 const STAGE_SOURCE: &str = include_str!("../bloodshot/studio_stage.blood");
 /// Depth of field taps in the stage kernel. The Vulkan stage takes 256 over a whole frame.
 const KERNEL_TAPS: usize = 96;
-/// Room kept round a raised element for what it paints outside its box, in copy pt.
-const LIFT_MARGIN: f64 = 24.0;
 /// Numbers per frame in frames.png.
 const COLUMNS: usize = 37;
 
@@ -203,14 +201,7 @@ struct Cutout {
 /// Cut `layer` out round its element and light it where it floats, `height` pt over the window.
 fn cutout(layer: &Raster, border_box: [f64; 4], state: &StageState, view: &View, height: f64) -> Cutout {
     let scale = f64::from(TWIN_SCALE);
-    let margin = LIFT_MARGIN * scale;
-    let edge = |v: f64, max: u32| v.clamp(0.0, f64::from(max)) as u32;
-    let x0 = edge((border_box[0] - margin).floor(), layer.width - 2);
-    let y0 = edge((border_box[1] - margin).floor(), layer.height - 2);
-    // Even sizes, so any video codec takes them.
-    let w = (edge((border_box[2] + margin).ceil(), layer.width).saturating_sub(x0).max(2) + 1) & !1;
-    let h = (edge((border_box[3] + margin).ceil(), layer.height).saturating_sub(y0).max(2) + 1) & !1;
-    let (w, h) = (w.min(layer.width - x0), h.min(layer.height - y0));
+    let [x0, y0, w, h] = lift_crop(border_box, layer.width, layer.height);
 
     let linear: [f64; 256] = std::array::from_fn(|i| srgb_to_linear(i as f64 / 255.0));
     let encode: Vec<u8> =
@@ -538,7 +529,7 @@ pub(crate) fn render(
         let active: Vec<String> = plan
             .heights
             .iter()
-            .filter(|(_, h)| **h > 0.05)
+            .filter(|(_, h)| **h > MIN_LIFT)
             .map(|(name, _)| name.clone())
             .collect();
         let mut lifted = None;

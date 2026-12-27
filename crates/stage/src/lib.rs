@@ -5,4 +5,4 @@ pub mod math;
 mod gpu;
 mod stage;
 
-pub use stage::{Options, Pass, Stage, StageError, StageState};
+pub use stage::{Lift, MAX_LIFTS, Options, Pass, Stage, StageError, StageState};

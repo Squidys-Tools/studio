@@ -1,10 +1,6 @@
 #include "scene_pixel.hlsli"
+#include "window.hlsli"
 
-#define CORNER 12.0
-float windowSdf(float2 xz) {
-    float2 d = abs(xz) - float2(720.0 - CORNER, 450.0 - CORNER);
-    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - CORNER;
-}
 float contactShadow(float2 xz, float lift) {
     float penumbra = 10.0 + lift * 1.6;
     float inside = 1.0 - smoothstep(-penumbra, penumbra, windowSdf(xz));
