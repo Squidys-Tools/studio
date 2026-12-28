@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #ffffff; }
+  div { position: absolute; }
+  .blur { left: 20px; top: 20px; width: 60px; height: 60px; background: #000; filter: blur(6px); }
+  /* A filter covers what the element draws outside its box, and what overflows it. */
+  .all { left: 120px; top: 20px; width: 40px; height: 30px; background: #c00; box-shadow: 0 16px 0 #000; filter: blur(3px); }
+  .all > div { left: 30px; top: 5px; width: 30px; height: 20px; background: #00c; }
+  .color { left: 220px; top: 20px; width: 40px; height: 40px; background: #3a7bd5; filter: brightness(0.5) saturate(1.4); }
+  .drop { left: 20px; top: 110px; width: 30px; height: 30px; color: #0a0; border: 6px solid; filter: drop-shadow(14px 14px 0); }
+  .turned { left: 140px; top: 120px; width: 60px; height: 20px; background: #c00; transform: scale(2); filter: blur(2px); }
+</style>
+<div class="blur"></div>
+<div class="all"><div></div></div>
+<div class="color"></div>
+<div class="drop"></div>
+<div class="turned"></div>
