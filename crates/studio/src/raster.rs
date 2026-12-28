@@ -161,10 +161,15 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
 }
 
 pub fn write_png(raster: &Raster, out: &Path) {
+    write_png_at(raster, out, png::Compression::default());
+}
+
+pub fn write_png_at(raster: &Raster, out: &Path, compression: png::Compression) {
     let file = BufWriter::new(File::create(out).expect("create png"));
     let mut encoder = png::Encoder::new(file, raster.width, raster.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(compression);
     let mut writer = encoder.write_header().expect("png header");
     writer
         .write_image_data(raster.rgba.as_slice())

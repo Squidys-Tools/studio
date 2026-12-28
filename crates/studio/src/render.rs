@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::play::{CopyPlayer, CopyProfile, LiftedLayer};
 use crate::rain::Rainfall;
-use crate::raster::{Raster, write_png};
+use crate::raster::{Raster, write_png_at};
 use crate::reuse::{FrameHasher, Key, SEGMENT_FRAMES, Segments};
 
 pub struct RenderArgs {
@@ -801,7 +801,9 @@ fn render_film_inner<'t>(
             let pixels = playback.draw(&mut *stage, inputs)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
             let write_start = Instant::now();
-            write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
+            let raster = Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 };
+            // The default level takes longer than drawing the frame.
+            write_png_at(&raster, &path, png::Compression::Fast);
             playback.profile.write += write_start.elapsed();
             frames_written.files.push(path);
             written += 1;
