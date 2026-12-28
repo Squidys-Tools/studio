@@ -1,10 +1,12 @@
 //! `film`: read, check and edit a film from the command line. Every command prints a
 //! few compact lines; every write is checked first and refused if it adds a problem.
 
+use crate::adjust::adjust;
 use crate::doc::{Doc, Step, compact, display_in};
 use crate::eval::{Anchors, check, cues, script_at, state_at, timings};
 use crate::eval::{ScriptState, TitleState};
 use crate::model::{FPS, Film, Param, Problem, SCALARS, VECTORS, suggest};
+use crate::undo::undo_ops;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,6 +28,8 @@ edit:
       a path can pick items by what they are: cues[track=ticks,gain=0.9],
       script.actions[do=pointer,at=20..21]
   shift <film> <t> <seconds> [--dry]     move everything at or after t later (earlier if negative)
+  adjust <film> <t> <field>=<value>... [--dry]   make the frame at t read so, by changing the
+                               pose, shot, param or base value behind each field
 tools:
   fmt <film>                   rewrite the file in the standard layout
   dump <film> [all|<t>,...]    the resolved film as JSON: params, shots, actions, cues, frames";
@@ -33,8 +37,8 @@ tools:
 /// The whole guide, for `film help`.
 const GUIDE: &str = include_str!("../../../docs/film-cli.md");
 
-const COMMANDS: [&str; 10] = [
-    "show", "timeline", "look", "check", "diff", "apply", "shift", "fmt", "dump", "help",
+const COMMANDS: [&str; 11] = [
+    "show", "timeline", "look", "check", "diff", "apply", "shift", "adjust", "fmt", "dump", "help",
 ];
 
 const OPS_HELP: &str = "ops: {\"set\":path,\"value\":v} {\"add\":path,\"value\":v} {\"rm\":path} {\"shift\":t,\"by\":s}";
@@ -97,6 +101,7 @@ pub fn run(args: &[String]) -> i32 {
         "diff" => diff_cmd(rest),
         "apply" => apply_cmd(rest),
         "shift" => shift_cmd(rest),
+        "adjust" => adjust_cmd(rest),
         "fmt" => fmt_cmd(rest),
         "dump" => dump_cmd(rest),
         "help" | "--help" | "-h" => {
@@ -1935,6 +1940,18 @@ pub struct Committed {
     pub written: bool,
     pub problems: Vec<Problem>,
     pub new: Vec<Problem>,
+    /// Ops that take the film back to what it was.
+    pub undo: Vec<Value>,
+}
+
+/// What a write's report says beyond what was written.
+#[derive(Clone, Copy)]
+enum Tell {
+    /// What changed on screen, found by playing both films through.
+    Effect,
+    /// What a lone shift left behind.
+    Shift(f64, f64),
+    Nothing,
 }
 
 /// Apply, load, check against the film as it was, and write only if nothing new broke.
@@ -1949,11 +1966,23 @@ fn commit(
     };
     let applied =
         apply_edits(&mut doc, edits).map_err(|e| format!("refused, nothing written: {e}"))?;
-    let text = doc.text();
-    let before: Vec<String> = match &loaded.film {
-        Ok(f) => check(f, None).iter().map(ToString::to_string).collect(),
-        Err(e) => vec![e.to_string()],
+    let tell = match edits {
+        [Edit::Shift(t0, by)] => Tell::Shift(*t0, *by),
+        _ => Tell::Effect,
     };
+    write_doc(path, loaded, doc, &applied, tell, opts)
+}
+
+/// Check a changed document against the film as it was, and write it if nothing new broke.
+fn write_doc(
+    path: &str,
+    loaded: &Loaded,
+    doc: Doc,
+    applied: &Applied,
+    tell: Tell,
+    opts: &WriteOpts,
+) -> Result<Committed, Failure> {
+    let text = doc.text();
     let (after_film, after_problems) = match Film::from_json(&text) {
         Ok(f) => {
             let problems = check(&f, None);
@@ -1962,6 +1991,12 @@ fn commit(
         Err(p) => (None, vec![p]),
     };
     let after: Vec<String> = after_problems.iter().map(ToString::to_string).collect();
+    // Which of them are new only matters when there are some.
+    let before: Vec<String> = match &loaded.film {
+        _ if after.is_empty() => Vec::new(),
+        Ok(f) => check(f, None).iter().map(ToString::to_string).collect(),
+        Err(e) => vec![e.to_string()],
+    };
     let new_problems: Vec<Problem> = after_problems
         .iter()
         .filter(|p| !before.contains(&p.to_string()))
@@ -2004,13 +2039,9 @@ fn commit(
         )
         .unwrap();
     }
-    let lone_shift = match edits {
-        [Edit::Shift(t0, by)] => Some((*t0, *by)),
-        _ => None,
-    };
-    match (&loaded.film, &after_film, lone_shift) {
+    match (&loaded.film, &after_film, tell) {
         // A lone shift says what did not simply move with it; the rest moved as listed.
-        (Ok(a), Some(b), Some((t0, by))) => {
+        (Ok(a), Some(b), Tell::Shift(t0, by)) => {
             let (always, notes) = shift_report(a, b, &doc.root, t0, by);
             for l in always {
                 writeln!(out, "  {l}").unwrap();
@@ -2044,7 +2075,7 @@ fn commit(
                 let _ = std::fs::write(file, format!("{said}{fresh}"));
             }
         }
-        (Ok(a), Some(b), None) => match effect((a, &loaded.doc.root), (b, &doc.root), 10) {
+        (Ok(a), Some(b), Tell::Effect) => match effect((a, &loaded.doc.root), (b, &doc.root), 10) {
             Ok(lines) => {
                 if lines.is_empty() && text != loaded.text {
                     out.push_str("  no on-screen change\n");
@@ -2080,6 +2111,7 @@ fn commit(
         written,
         problems: after_problems,
         new: new_problems,
+        undo: undo_ops(&loaded.doc, &doc),
     })
 }
 
@@ -2146,6 +2178,27 @@ pub fn shift_film(
         return Err(format!("the film does not load: {e}").into());
     }
     commit(path, loaded, &[Edit::Shift(t0, by)], &WriteOpts { dry, force })
+}
+
+/// `film adjust`: make fields of the frame at `t` read as given, by changing the values
+/// behind them. Also gives what each field reads now.
+pub fn adjust_film(
+    path: &str,
+    loaded: &Loaded,
+    t: f64,
+    values: &BTreeMap<String, f64>,
+    dry: bool,
+) -> Result<(Committed, BTreeMap<String, f64>), Failure> {
+    let done = adjust(loaded, t, values)?;
+    let applied = Applied {
+        notes: done.notes,
+        ..Applied::default()
+    };
+    let opts = WriteOpts { dry, force: false };
+    // Asked for many times a second while something is dragged, so it does not play the
+    // film through to say what changed.
+    let c = write_doc(path, loaded, done.doc, &applied, Tell::Nothing, &opts)?;
+    Ok((c, done.values))
 }
 
 /// The film's params, as `film.params` gives them.
@@ -2745,6 +2798,26 @@ fn shift_report(
 }
 
 /// `shift <film> <t> <seconds>`: the shift op on its own.
+fn adjust_cmd(args: &[String]) -> Res {
+    let (args, opts) = split_flags(args);
+    let usage = "usage: adjust <film> <t> <field>=<value>... [--dry]";
+    let [path, t, pairs @ ..] = args.as_slice() else {
+        return Err(usage.into());
+    };
+    let t: f64 = t.parse().map_err(|_| format!("`{t}` is not a time"))?;
+    let values = pairs
+        .iter()
+        .map(|p| {
+            let (field, v) = p.split_once('=').ok_or(usage)?;
+            let v = v.trim().parse().map_err(|_| format!("`{v}` is not a number"))?;
+            Ok((field.trim().to_string(), v))
+        })
+        .collect::<Result<BTreeMap<String, f64>, String>>()?;
+    let loaded = load(path)?;
+    let (c, _) = adjust_film(path, &loaded, t, &values, opts.dry)?;
+    report(c)
+}
+
 fn shift_cmd(args: &[String]) -> Res {
     let (args, opts) = split_flags(args);
     let [path, t0, by, ..] = args.as_slice() else {

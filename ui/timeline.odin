@@ -142,6 +142,12 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 	gutter := cut_left(&area, GUTTER)
 	cut_right(&area, 16)
 	view := &app.view
+	// While an edge is dragged, everything stands where letting go would put it.
+	trim := app.editor.trim
+	shots, duration := trimmed(tl.shots, film.duration, trim)
+	moved :: proc(trim: Trim, t: f64) -> f64 {
+		return t + trim.to - trim.from if trim.on && trim.ripple && t >= trim.from - 1e-9 else t
+	}
 	px := f64(area.w) / view.span
 	x_of :: proc(area: Rect, view: Timeline_View, t: f64) -> f32 {
 		return area.x + f32((t - view.start) / view.span) * area.w
@@ -149,6 +155,23 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 
 	// A little past both ends, so the first and last frames are easy to reach.
 	reach := Rect{area.x - 12, rect.y, area.w + 24, rect.h}
+	lit := -1
+	// The edges come first, because they lie on what scrubs.
+	if app.status == .Ready && contains(reach, ui.input.mouse) || ui.active != 0 {
+		t := view.start + f64((ui.input.mouse.x - area.x) / area.w) * view.span
+		for i in 1 ..= len(tl.shots) {
+			edge := tl.shots[i].start if i < len(tl.shots) else film.duration
+			at := edge
+			if trim.shot == i && trim.on {
+				at = trim.to
+			}
+			if trim_edge(ui, app, i, edge, {x_of(area, view^, at) - 5, rect.y + RULER, 10, SHOT_ROW}, t) {
+				lit = i
+			}
+		}
+		trim = app.editor.trim
+		shots, duration = trimmed(tl.shots, film.duration, trim)
+	}
 	on := interact(ui, id("timeline"), reach)
 	if on.hover && ui.input.wheel != {} {
 		if ui.input.zoom {
@@ -175,7 +198,7 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 	small := step / f64(minor)
 	for i := int(math.floor(view.start / small)); f64(i) * small <= view.start + view.span + 1e-9; i += 1 {
 		t := f64(i) * small
-		if t < 0 || t > film.duration + 1e-9 {
+		if t < 0 || t > duration + 1e-9 {
 			continue
 		}
 		x := x_of(area, view^, t)
@@ -198,7 +221,7 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 
 	// Shots.
 	now := shot_at(tl.shots, f64(app.frame) / film.fps)
-	for shot, i in tl.shots {
+	for shot, i in shots {
 		x0, x1 := x_of(area, view^, shot.start), x_of(area, view^, shot.end)
 		block := Rect{x0 + 1, y + 2, max(x1 - x0 - 2, 1), SHOT_ROW - 4}
 		current := i == now
@@ -209,6 +232,20 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 		cut_right(&name, 4)
 		if name.w > 14 {
 			label(ui, name, shot.id, INK_STRONG if current else INK_SOFT, TEXT_SM, .Sans_Medium)
+		}
+	}
+	if lit > 0 {
+		at := shots[lit].start if lit < len(shots) else duration
+		x := x_of(area, view^, at)
+		box(ui, {x - 1, y + 2, 2, SHOT_ROW - 4}, ACCENT_STRONG, 1)
+		if trim.on {
+			// Where it is now, and by how much it moved.
+			by := int(math.round((trim.to - trim.from) * film.fps))
+			text := fmt.tprintf("%s  %+d f", timecode(int(math.round(at * film.fps)), film.fps), by)
+			width := text_width(ui, .Mono, TEXT_XS, text) + 13
+			tag := Rect{clamp(x - width / 2, reach.x, reach.x + reach.w - width), rect.y + 3, width, RULER - 6}
+			box(ui, tag, RAISED, 5, ACCENT)
+			label(ui, tag, text, INK_STRONG, TEXT_XS, .Mono, .Center)
 		}
 	}
 	unclip(ui)
@@ -226,8 +263,8 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 		bars := make([]Bar, len(tl.actions), context.temp_allocator)
 		for action, i in tl.actions {
 			name := action.id.? or_else action.do_
-			x0 := x_of(area, view^, action.at)
-			bars[i] = {i, x0, max(x_of(area, view^, action.end), x0 + 5), name}
+			x0 := x_of(area, view^, moved(trim, action.at))
+			bars[i] = {i, x0, max(x_of(area, view^, moved(trim, action.at) + action.end - action.at), x0 + 5), name}
 		}
 		slice.sort_by(bars, proc(a, b: Bar) -> bool {return a.x0 < b.x0})
 		spans := make([][2]f32, len(bars), context.temp_allocator)
@@ -257,7 +294,7 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 			}
 			// Louder is taller. A cue without a gain plays at 1.
 			tall := clamp(f32(cue.gain.? or_else 1), 0.25, 1) * (CUE_ROW - 4)
-			box(ui, {x_of(area, view^, cue.at) - 1, y + (CUE_ROW - tall) / 2, 2, tall}, color, 1)
+			box(ui, {x_of(area, view^, moved(trim, cue.at)) - 1, y + (CUE_ROW - tall) / 2, 2, tall}, color, 1)
 		}
 		unclip(ui)
 		lane_label(ui, gutter, y, CUE_ROW, field_label(track))
@@ -267,7 +304,7 @@ timeline :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (scrubbed: Maybe(int)) {
 
 	// Where a click would go, and the playhead.
 	bottom := rect.y + rect.h - 6
-	if on.hover && !on.held {
+	if on.hover && !on.held && ui.cursor == .Arrow {
 		x := x_of(area, view^, f64(under_frame) / film.fps)
 		box(ui, {x, rect.y + RULER, 1, bottom - rect.y - RULER}, fade(INK, 0.22 * on.glow))
 	}

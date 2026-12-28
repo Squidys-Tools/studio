@@ -20,6 +20,15 @@ Input :: struct {
 	moved:    bool,
 	wheel:    [2]f32,
 	zoom:     bool, // Ctrl is held, so the wheel zooms
+	shift:    bool,
+	middle:   bool, // the button is the middle one
+}
+
+Cursor :: enum {
+	Arrow,
+	Sideways,
+	Move,
+	Text,
 }
 
 Ui :: struct {
@@ -34,6 +43,7 @@ Ui :: struct {
 	covered:   bool,
 	glow:      map[Id]f32, // how far each control's hover has faded in
 	animating: bool, // something is mid-fade, so draw again at once
+	cursor:    Cursor, // what the pointer looks like where it is
 }
 
 id :: proc(name: string, index := 0) -> Id {
@@ -168,11 +178,11 @@ Interaction :: struct {
 }
 
 // What the pointer is doing to the control over `rect`. `over` is for controls of an open
-// menu, which the menu does not cover.
-interact :: proc(ui: ^Ui, control: Id, rect: Rect, over := false) -> (out: Interaction) {
+// menu, which the menu does not cover, and `middle` for those the middle button works on too.
+interact :: proc(ui: ^Ui, control: Id, rect: Rect, over := false, middle := false) -> (out: Interaction) {
 	inside := contains(rect, ui.input.mouse) && (over || !ui.covered)
 	out.hover = inside && (ui.active == 0 || ui.active == control)
-	if inside && ui.input.pressed && ui.active == 0 {
+	if inside && ui.input.pressed && ui.active == 0 && (middle || !ui.input.middle) {
 		ui.active = control
 		out.pressed = true
 	}
@@ -208,6 +218,8 @@ Icon :: enum {
 	Sound,
 	Muted,
 	Fit,
+	Undo,
+	Redo,
 }
 
 // Icons are strokes on a 16 px grid.
@@ -254,6 +266,12 @@ icon :: proc(ui: ^Ui, rect: Rect, which: Icon, color: gfx.Color) {
 		stroke(ui, x, y, color, {5, 5.5}, {2.5, 8}, {5, 10.5})
 		stroke(ui, x, y, color, {11, 5.5}, {13.5, 8}, {11, 10.5})
 		stroke(ui, x, y, color, {2.5, 8}, {13.5, 8})
+	case .Undo:
+		stroke(ui, x, y, color, {5.5, 3}, {2.8, 5.7}, {5.5, 8.4})
+		stroke(ui, x, y, color, {2.8, 5.7}, {9.6, 5.7}, {12, 6.7}, {13, 9}, {12, 11.3}, {9.6, 12.3}, {6.5, 12.3})
+	case .Redo:
+		stroke(ui, x, y, color, {10.5, 3}, {13.2, 5.7}, {10.5, 8.4})
+		stroke(ui, x, y, color, {13.2, 5.7}, {6.4, 5.7}, {4, 6.7}, {3, 9}, {4, 11.3}, {6.4, 12.3}, {9.5, 12.3})
 	}
 }
 

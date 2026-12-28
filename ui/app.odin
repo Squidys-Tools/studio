@@ -45,6 +45,7 @@ Ask :: enum {
 	Timeline,
 	Look,
 	Sound,
+	Edit,
 }
 
 Menu :: enum {
@@ -68,6 +69,7 @@ App :: struct {
 	film:           Film,
 	revision:       int, // goes up when the film, its content or its copy changes
 	timeline_stale: bool,
+	changed_at:     f64, // when the film's file last changed
 	frame:          int, // the playhead
 	pass:           Pass,
 	held:           bool, // the timeline is being dragged
@@ -97,6 +99,8 @@ App :: struct {
 	mixing:         bool, // a `sound.bounce` job is out
 	silent:         bool, // never ask for sound
 
+	editor:         Editor,
+
 	menu:           Menu,
 	menu_choice:    int, // the row the keys are on
 	inspector_at:   f32, // how far it is scrolled
@@ -118,9 +122,9 @@ app_reconnect :: proc(app: ^App) {
 	link_stop(app.link)
 	app.link = link_start(app.options.pipe, app.options.studio, app.options.root)
 	app.status, app.pending, app.busy, app.mixing = .Starting, {}, false, false
+	editor_drop(&app.editor)
 }
 
-@(private = "file")
 ask :: proc(app: ^App, what: Ask, method: string, params: any) {
 	if id, ok := api.send(&app.link.control, method, params); ok {
 		app.pending[what] = id
@@ -151,9 +155,12 @@ open_film :: proc(app: ^App, path: string) {
 	delete(old.problem)
 	virtual.arena_destroy(&old.memory)
 	play_stop(app)
+	editor_reset(&app.editor)
+	app.pending[.Edit] = 0 // what it says is about the last film
 	sound_unload(&app.player.sound)
 	app.frame, app.view, app.has_shown, app.look, app.look_for = 0, {}, false, {}, {}
 	content_changed(app)
+	app.changed_at = min(f64)
 }
 
 set_copy :: proc(app: ^App, path: string) {
@@ -169,6 +176,7 @@ set_copy :: proc(app: ^App, path: string) {
 @(private = "file")
 content_changed :: proc(app: ^App) {
 	app.revision += 1
+	app.changed_at = now(app)
 	app.timeline_stale = true
 	app.sound_stale = !app.silent
 	app.player.blocked = nil
@@ -266,6 +274,8 @@ receive_line :: proc(app: ^App, line: []byte) {
 			receive_timeline(app, line)
 		case .Look:
 			receive_look(app, line)
+		case .Edit:
+			edit_receive(app, line)
 		case .Sound:
 			_, error := api.parse_result(line, api.Job_Started, context.temp_allocator)
 			if error != "" {
@@ -362,10 +372,18 @@ receive_look :: proc(app: ^App, line: []byte) {
 @(private = "file")
 receive_frame :: proc(app: ^App, r: ^gfx.Renderer, done: Frame_Done) {
 	app.busy = false
+	playing := app.player.on && !app.held
 	if done.key.revision != app.revision {
+		// While something is dragged the film changes faster than frames come. One of the
+		// film a moment ago still beats one from before that.
+		newer := !app.has_shown || done.key.revision > app.shown.revision
+		if !playing && newer && done.pixels != nil && done.key.index == app.frame && done.key.pass == app.pass {
+			cache_put(&app.cache, r, done.key, gfx.texture_create(r, done.size.x, done.size.y, done.pixels), done.path)
+			app.shown, app.has_shown = done.key, true
+			cache_drop_before(&app.cache, r, app.revision, app.shown)
+		}
 		return
 	}
-	playing := app.player.on && !app.held
 	if playing {
 		play_took(&app.player, now(app) - app.busy_since)
 	}
@@ -413,7 +431,16 @@ app_ask :: proc(app: ^App) -> f64 {
 	if app.status != .Ready {
 		return -1
 	}
-	if app.project_stale && app.pending[.Project] == 0 {
+	// What a change in the film only might have changed waits until no more follow.
+	QUIET :: 0.7
+	wait := app.changed_at + QUIET - now(app)
+	quiet := wait <= 0
+	return soonest(ask_all(app, quiet), -1 if quiet else wait)
+}
+
+@(private = "file")
+ask_all :: proc(app: ^App, quiet: bool) -> f64 {
+	if app.project_stale && app.pending[.Project] == 0 && (quiet || !app.project_known) {
 		app.project_stale = false
 		ask(app, .Project, api.PROJECT_LIST, api.No_Params{})
 	}
@@ -428,6 +455,8 @@ app_ask :: proc(app: ^App) -> f64 {
 	if !film.loaded {
 		return -1
 	}
+	edit_send(app)
+	edit_settle(app)
 	t := f64(app.frame) / film.fps
 	wanted := [2]int{app.revision, app.frame}
 	if app.look_for != wanted && app.pending[.Look] == 0 {
@@ -435,7 +464,7 @@ app_ask :: proc(app: ^App) -> f64 {
 		ask(app, .Look, api.FILM_LOOK, api.Look_Params{film = film.path, t = json.Float(t)})
 	}
 
-	if app.sound_stale && !app.mixing && app.pending[.Sound] == 0 {
+	if app.sound_stale && !app.mixing && app.pending[.Sound] == 0 && (quiet || app.player.on) {
 		app.sound_stale, app.mixing = false, true
 		ask(app, .Sound, api.SOUND_BOUNCE, api.Bounce_Params{film = film.path})
 	}
@@ -469,7 +498,7 @@ app_ask :: proc(app: ^App) -> f64 {
 			have_full = have_full,
 			have_preview = have_preview,
 			busy = app.busy,
-			held = app.held,
+			held = app.held || app.editor.dragging,
 			now = at,
 			moved_at = app.moved_at,
 			asked_at = app.asked_at,

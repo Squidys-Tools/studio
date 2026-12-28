@@ -250,6 +250,36 @@ pub struct WriteResult {
     /// Those it did not have before (written only with `force`).
     #[serde(rename = "newProblems")]
     pub new_problems: Vec<Problem>,
+    /// Ops for `film.apply`, as text, that take the film back to what it was before. Empty
+    /// when nothing changed.
+    pub undo: String,
+}
+
+// ---------------------------------------------------------------- adjust
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdjustParams {
+    pub film: String,
+    /// The time in seconds the values are for.
+    pub t: f64,
+    /// Flat field paths, as `film.look` gives them, to the values they should have at `t`.
+    pub values: BTreeMap<String, f64>,
+    /// Preview; write nothing.
+    #[serde(default)]
+    pub dry: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AdjustResult {
+    pub text: String,
+    /// Whether the file was written.
+    pub written: bool,
+    /// What each field reads at `t` now; a param at the end of its range stops short.
+    pub values: BTreeMap<String, f64>,
+    /// Ops for `film.apply`, as text, that take the film back to what it was before. Empty
+    /// when nothing changed.
+    pub undo: String,
 }
 
 // ---------------------------------------------------------------- params
@@ -272,6 +302,15 @@ pub struct ParamsResult {
     pub params: BTreeMap<String, ParamInfo>,
 }
 
+/// Text rather than JSON, so a client that keeps maps in no order gives back every key in
+/// its place.
+fn undo(ops: &[Value]) -> String {
+    match ops {
+        [] => String::new(),
+        ops => Value::from(ops).to_string(),
+    }
+}
+
 fn written(c: cli::Committed) -> (WriteResult, bool) {
     let w = c.written;
     (
@@ -280,6 +319,7 @@ fn written(c: cli::Committed) -> (WriteResult, bool) {
             written: c.written,
             problems: problems(&c.problems),
             new_problems: problems(&c.new),
+            undo: undo(&c.undo),
         },
         w,
     )
@@ -439,6 +479,23 @@ pub fn add(r: &mut Registry) {
                 Ok(written(cli::shift_film(
                     path, loaded, p.t, p.by, p.dry, p.force,
                 )?))
+            })
+        },
+    );
+    r.add(
+        "film.adjust",
+        "make the frame at t read as given, by changing the values behind it (`film adjust`)",
+        |cx: &Ctx, p: AdjustParams| {
+            cx.session.write_film(&p.film, |path, loaded| {
+                let (c, values) = cli::adjust_film(path, loaded, p.t, &p.values, p.dry)?;
+                let written = c.written;
+                let result = AdjustResult {
+                    text: c.text,
+                    written,
+                    values,
+                    undo: undo(&c.undo),
+                };
+                Ok((result, written))
             })
         },
     );

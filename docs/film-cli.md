@@ -80,6 +80,16 @@ film apply f.json '[{"shift":23,"by":2},{"add":"shots","value":{"id":"pause","st
 
 In PowerShell, write long or quote-heavy ops to a file and pass `@ops.json`, or pipe a here-string to `-`.
 
+## Adjusting a frame
+
+```
+film adjust <film> <t> <field>=<value>... [--dry]   film adjust f.json 13 camera.distance=800 camera.azimuth=-20
+```
+
+It makes the frame at `t` read as given, by changing the one written value behind each field, and says which. That value is the shot's own `set`; without one, the pose the shot holds, or the nearer end of its `move`; and for a grade or window field that only `base` has, `base`. Moves and modifiers in between are accounted for. A number is replaced, a value that is just `$param` changes the param, within its range, and any other expression gets a trailing `+ n`. A `set` that builds on a pose's same field changes the pose. A pose that inherits the field gets its own value.
+
+A pose is often shared, so other shots can change too; `--dry` says what would be written. Vector fields are given by member: `camera.target.x=640`.
+
 ## Moving time
 
 ```

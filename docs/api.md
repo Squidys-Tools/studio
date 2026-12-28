@@ -64,8 +64,9 @@ Version 1 has these methods. Each is a thin layer over code the CLI already has.
 | `film.look` | `{film, t: number or list, fields?}` | `{text, frames}`: frame state per time |
 | `film.check` | `{film}` | `{text, ok, problems}` |
 | `film.diff` | `{a, b}` | `{text, same}` |
-| `film.apply` | `{film, ops, dry?, force?}` | `{text, written, problems, newProblems}`; ops as in docs/film-cli.md: one op, a list, or ops as text |
-| `film.shift` | `{film, t, by, dry?, force?}` | `{text, written, problems, newProblems}` |
+| `film.apply` | `{film, ops, dry?, force?}` | `{text, written, problems, newProblems, undo}`; ops as in docs/film-cli.md: one op, a list, or ops as text. `undo` is the ops that take the film back, as text for another `film.apply`, whose own `undo` does it again; empty when nothing changed |
+| `film.shift` | `{film, t, by, dry?, force?}` | `{text, written, problems, newProblems, undo}` |
+| `film.adjust` | `{film, t, values: {field: number}, dry?}` | `{text, written, values, undo}`: makes the frame at `t` read as given, as `film adjust` does; `values` is what the fields read now |
 | `film.params` | `{film}` | `{text, params: {name: {value, min, max, step, unit, label}}}` |
 | `copy.frame` | `{copy, film?, t?, width, height, scale}` | `{text, path, width, height, boxes, reused}`: the copy's color layer at film time t (0 by default), as `studio copy --film --at` paints `color.png`; without a film, the copy as it loads. `width` and `height` are device px; `boxes` has `boxes.json`'s facts, with `anchors` a list in paint order, each with its `name` |
 | `copy.sequence` | `{copy, film, frames, fps, width, height, scale, out, crop?: [x, y, w, h], unique?}` | job; ends with the stats `studio copy --frames` prints, and `text`, that line |

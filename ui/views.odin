@@ -15,6 +15,7 @@ TRANSPORT :: 48
 // Draw the window and act on what the pointer did.
 draw :: proc(ui: ^Ui, app: ^App) {
 	ui.covered = app.menu != .None
+	ui.cursor, app.editor.dragging = .Arrow, false
 	all := Rect{0, 0, ui.size.x, ui.size.y}
 	top := cut_top(&all, TOP)
 	box(ui, top, FRAME)
@@ -79,10 +80,16 @@ top_bar :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (film_picker, copy_picker: Re
 			text, color = "Ready", SUCCESS
 		}
 	}
+	if e := &app.editor; e.message != "" && now(app) - e.message_at < MESSAGE_SECONDS && !app.player.on {
+		text, color = e.message, DANGER if e.message_is == .Trouble else ACCENT
+	}
 	right := bar
 	right.w -= 8
+	if app.film.path != "" {
+		cut_left(&right, copy_picker.x + copy_picker.w + 32 - bar.x)
+	}
 	label(ui, right, text, MUTED, TEXT_SM, align = .Right)
-	width := text_width(ui, .Sans, TEXT_SM, text)
+	width := min(text_width(ui, .Sans, TEXT_SM, text), right.w)
 	box(ui, {right.x + right.w - width - 14, rect.y + rect.h / 2 - 3, 6, 6}, color, 3)
 	return
 }
@@ -115,6 +122,9 @@ stage :: proc(ui: ^Ui, app: ^App, rect: Rect) {
 		gfx.image(ui.r, {x, y, f32(app.frame_size.x), f32(app.frame_size.y)}, frame.texture)
 	} else if app.film.loaded {
 		box(ui, picture, WINDOW)
+	}
+	if app.film.loaded && app.status == .Ready {
+		picture_controls(ui, app, picture)
 	}
 	switch {
 	case app.status == .Stopped:
@@ -221,6 +231,13 @@ transport :: proc(ui: ^Ui, app: ^App, rect: Rect) {
 	}
 	cut_left(&bar, 6)
 	play_options(ui, app, cut_left(&bar, BUTTON), cut_left(&bar, BUTTON))
+	cut_left(&bar, 6)
+	if icon_button(ui, "undo", cut_left(&bar, BUTTON), .Undo, len(app.editor.undo) > 0) {
+		edit_undo(app)
+	}
+	if icon_button(ui, "redo", cut_left(&bar, BUTTON), .Redo, len(app.editor.redo) > 0) {
+		edit_redo(app)
+	}
 	cut_left(&bar, 10)
 	at := timecode(app.frame, film.fps)
 	label(ui, cut_left(&bar, text_width(ui, .Mono, TEXT_LG, at) + 10), at, INK_STRONG, TEXT_LG, .Mono)
@@ -309,14 +326,13 @@ inspector :: proc(ui: ^Ui, app: ^App, rect: Rect) {
 				head(ui, view, &y, group[1])
 				first = false
 			}
-			value := number(app.look.values[name])
+			row := Rect{view.x + 16, y, view.w - 32, ROW}
+			right := row.x + row.w
 			if strings.has_suffix(field, ".x") {
 				field = field[:len(field) - 2]
-				value = fmt.tprintf("%s, %s", value, number(app.look.values[fmt.tprintf("%s.%s.y", group[0], field)]))
+				right = number_field(ui, app, fmt.tprintf("%s.%s.y", group[0], field), right, y, ROW) - 2
 			}
-			row := Rect{view.x + 16, y, view.w - 32, ROW}
-			width := text_width(ui, .Mono, TEXT_SM, value) + 1
-			label(ui, cut_right(&row, width), value, INK, TEXT_SM, .Mono)
+			row.w = number_field(ui, app, name, right, y, ROW) - row.x - 4
 			label(ui, row, field_label(field), MUTED, TEXT_SM)
 			y += ROW
 		}

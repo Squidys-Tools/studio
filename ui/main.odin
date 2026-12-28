@@ -165,10 +165,19 @@ run :: proc(args: Args) -> int {
 	app_init(&app, args.options)
 	defer link_stop(app.link)
 	defer cache_clear(&app.cache, r)
+	defer editor_destroy(&app.editor)
 	defer sound_unload(&app.player.sound)
 	ui := Ui {
 		r = r,
 	}
+	cursors: [Cursor]^SDL.Cursor
+	for which in Cursor {
+		cursors[which] = SDL.CreateSystemCursor(CURSORS[which])
+	}
+	defer for cursor in cursors {
+		SDL.DestroyCursor(cursor)
+	}
+	cursor := Cursor.Arrow
 	last := time.tick_now()
 	wait := 0.0
 	title := ""
@@ -204,12 +213,26 @@ run :: proc(args: Args) -> int {
 				wait = 0
 			}
 		}
+		if ui.cursor != cursor {
+			cursor = ui.cursor
+			_ = SDL.SetCursor(cursors[cursor])
+		}
+		if typing := app.editor.typing.field != ""; typing != SDL.TextInputActive(window) {
+			_ = SDL.StartTextInput(window) if typing else SDL.StopTextInput(window)
+		}
 		free_all(context.temp_allocator)
 	}
 }
 
+@(private = "file", rodata)
+CURSORS := [Cursor]SDL.SystemCursor {
+	.Arrow    = .DEFAULT,
+	.Sideways = .EW_RESIZE,
+	.Move     = .MOVE,
+	.Text     = .TEXT,
+}
+
 // The sooner of two waits, either of which may be negative for no end.
-@(private = "file")
 soonest :: proc(a, b: f64) -> f64 {
 	return b if a < 0 else a if b < 0 else min(a, b)
 }
@@ -226,6 +249,9 @@ step :: proc(ui: ^Ui, app: ^App) -> (wait: f64) {
 		if since := now(app) - app.busy_since; since <= 0.25 {
 			wait = soonest(wait, 0.26 - since)
 		}
+	}
+	if e := &app.editor; e.message != "" {
+		wait = soonest(wait, max(e.message_at + MESSAGE_SECONDS - now(app), 0))
 	}
 	if ui.animating {
 		wait = 0
@@ -251,11 +277,14 @@ handle :: proc(ui: ^Ui, app: ^App, r: ^gfx.Renderer, window: ^SDL.Window, event:
 			ui.input.mouse = {-1, -1}
 		}
 	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
-		if event.button.button == SDL.BUTTON_LEFT {
+		button := event.button.button
+		// One button at a time: a second one pressed during a drag is not heard.
+		if (button == SDL.BUTTON_LEFT || button == SDL.BUTTON_MIDDLE) && ui.input.down != event.button.down && (event.button.down || ui.input.middle == (button == SDL.BUTTON_MIDDLE)) {
 			ui.input.mouse = {event.button.x, event.button.y} * to_css
+			ui.input.middle = button == SDL.BUTTON_MIDDLE
 			ui.input.down = event.button.down
 			ui.input.pressed, ui.input.released = event.button.down, !event.button.down
-			// Dragging the playhead goes on past the window's edge.
+			// A drag goes on past the window's edge.
 			_ = SDL.CaptureMouse(event.button.down)
 		}
 	case .MOUSE_WHEEL:
@@ -266,7 +295,15 @@ handle :: proc(ui: ^Ui, app: ^App, r: ^gfx.Renderer, window: ^SDL.Window, event:
 			app.menu = .None
 			open_film(app, film_path(string(event.drop.data), app.options.root))
 		}
-	case .KEY_DOWN:
+	case .TEXT_INPUT:
+		if app.editor.typing.field != "" {
+			typing_insert(&app.editor.typing, string(event.text.text))
+		}
+	case .KEY_DOWN, .KEY_UP:
+		ui.input.shift = event.key.mod & SDL.KMOD_SHIFT != {}
+		if event.type == .KEY_UP {
+			return true
+		}
 		return key(app, event.key.key, event.key.mod, event.key.repeat)
 	}
 	return true
@@ -276,10 +313,21 @@ handle :: proc(ui: ^Ui, app: ^App, r: ^gfx.Renderer, window: ^SDL.Window, event:
 key :: proc(app: ^App, k: SDL.Keycode, mod: SDL.Keymod, repeat: bool) -> bool {
 	command := mod & (SDL.KMOD_CTRL | SDL.KMOD_GUI) != {}
 	shift := mod & SDL.KMOD_SHIFT != {}
+	typing := &app.editor.typing
 	if command {
 		switch k {
 		case SDL.K_Q, SDL.K_W:
 			return false
+		case SDL.K_A:
+			typing.all = true
+		case SDL.K_Z, SDL.K_Y:
+			if typing.field != "" {
+				typing_stop(app)
+			} else if shift || k == SDL.K_Y {
+				edit_redo(app)
+			} else {
+				edit_undo(app)
+			}
 		case SDL.K_O:
 			open_menu(app, .Films)
 		}
@@ -296,6 +344,27 @@ key :: proc(app: ^App, k: SDL.Keycode, mod: SDL.Keymod, repeat: bool) -> bool {
 			app.menu_choice = min(app.menu_choice + 1, rows - 1)
 		case SDL.K_RETURN, SDL.K_KP_ENTER:
 			menu_pick(app, app.menu_choice)
+		}
+		return true
+	}
+	if typing.field != "" {
+		switch k {
+		case SDL.K_ESCAPE:
+			typing_stop(app)
+		case SDL.K_RETURN, SDL.K_KP_ENTER, SDL.K_TAB:
+			typing_done(app)
+		case SDL.K_LEFT:
+			typing_key(typing, .Left)
+		case SDL.K_RIGHT:
+			typing_key(typing, .Right)
+		case SDL.K_HOME:
+			typing_key(typing, .Home)
+		case SDL.K_END:
+			typing_key(typing, .End)
+		case SDL.K_BACKSPACE:
+			typing_key(typing, .Back)
+		case SDL.K_DELETE:
+			typing_key(typing, .Delete)
 		}
 		return true
 	}
@@ -349,6 +418,7 @@ shoot :: proc(args: Args) -> int {
 	app.silent = true
 	defer link_stop(app.link)
 	defer cache_clear(&app.cache, r)
+	defer editor_destroy(&app.editor)
 	ui := Ui {
 		r     = r,
 		scale = args.scale,
