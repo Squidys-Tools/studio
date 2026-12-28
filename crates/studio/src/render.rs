@@ -1,8 +1,9 @@
 //! `studio render`: offline film rendering through the stage and ffmpeg.
 
+use film::eval::TitleState;
 use film::{Anchors, Film, FPS, script_at, state_at};
-use stage::{Lift, Options, Pass, Stage, StageState};
-use std::collections::BTreeMap;
+use stage::{Lift, Options, Pass, Rain, Stage, StageState};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::play::{CopyPlayer, CopyProfile, LiftedLayer};
 use crate::rain::Rainfall;
 use crate::raster::{Raster, write_png};
+use crate::reuse::{FrameHasher, Key, SEGMENT_FRAMES, Segments};
 
 pub struct RenderArgs {
     pub film: PathBuf,
@@ -29,7 +31,13 @@ pub struct RenderArgs {
     pub software: bool,
     pub pass: Pass,
     pub params: BTreeMap<String, f64>,
+    /// Where a video keeps what it encoded, so the next render redraws only what changed
+    /// (see `crate::reuse`). `None` renders in one pass and keeps nothing.
+    pub cache: Option<PathBuf>,
 }
+
+/// Where `studio render` keeps its cache, from the directory it runs in.
+pub const CACHE_DIR: &str = ".scratch/render-cache";
 
 pub struct EncodePlan {
     pub width: u32,
@@ -42,39 +50,76 @@ pub struct EncodePlan {
     pub out_path: String,
 }
 
-pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
-    let mut args = vec![
-        "-hide_banner".into(), "-loglevel".into(), "error".into(), "-y".into(),
-        "-f".into(), "rawvideo".into(), "-pix_fmt".into(), "rgba".into(),
-        "-s".into(), format!("{}x{}", plan.width, plan.height),
-        "-r".into(), FPS.to_string(), "-i".into(), "pipe:0".into(),
-    ];
-    if let Some(wav) = &plan.wav_path {
-        if plan.from > 0.0 { args.extend(["-ss".into(), plan.from.to_string()]); }
-        args.extend(["-i".into(), wav.clone(), "-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
-    } else {
-        args.extend(["-map".into(), "0:v:0".into()]);
-    }
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|a| a.to_string()).collect()
+}
+
+const GLOBAL_ARGS: [&str; 4] = ["-hide_banner", "-loglevel", "error", "-y"];
+
+/// The stage's frames, piped in.
+fn input_args(plan: &EncodePlan) -> Vec<String> {
+    let size = format!("{}x{}", plan.width, plan.height);
+    strings(&["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &FPS.to_string(), "-i", "pipe:0"])
+}
+
+/// The sound input, if any, and which streams the output takes.
+fn map_args(plan: &EncodePlan) -> Vec<String> {
+    let Some(wav) = &plan.wav_path else { return strings(&["-map", "0:v:0"]) };
+    let mut args = Vec::new();
+    if plan.from > 0.0 { args.extend(["-ss".into(), plan.from.to_string()]); }
+    args.extend(strings(&["-i", wav, "-map", "0:v:0", "-map", "1:a:0"]));
+    args
+}
+
+fn video_args(prores: bool) -> Vec<String> {
     // The stage's frames are already top-row-first, so unlike WebGL this chain has no vflip.
-    args.extend(["-vf".into(), "scale=out_color_matrix=bt709".into()]);
-    if plan.prores {
-        args.extend([
-            "-c:v".into(), "prores_ks".into(), "-profile:v".into(), "4".into(),
-            "-pix_fmt".into(), "yuv444p10le".into(), "-bsf:v".into(),
-            "prores_metadata=color_primaries=bt709:color_trc=bt709:colorspace=bt709".into(),
-        ]);
-        if plan.wav_path.is_some() { args.extend(["-c:a".into(), "pcm_s24le".into()]); }
+    let mut args = strings(&["-vf", "scale=out_color_matrix=bt709"]);
+    if prores {
+        args.extend(strings(&[
+            "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuv444p10le", "-bsf:v",
+            "prores_metadata=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        ]));
     } else {
-        args.extend([
-            "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-crf".into(), "14".into(),
-            "-pix_fmt".into(), "yuv420p".into(), "-profile:v".into(), "high".into(), "-bsf:v".into(),
-            "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1".into(),
-        ]);
-        if plan.wav_path.is_some() { args.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "320k".into()]); }
-        args.extend(["-movflags".into(), "+faststart".into()]);
+        args.extend(strings(&[
+            "-c:v", "libx264", "-preset", "medium", "-crf", "14", "-pix_fmt", "yuv420p", "-profile:v", "high",
+            "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1",
+        ]));
     }
+    args
+}
+
+fn audio_args(plan: &EncodePlan) -> Vec<String> {
+    match &plan.wav_path {
+        None => Vec::new(),
+        Some(_) if plan.prores => strings(&["-c:a", "pcm_s24le"]),
+        Some(_) => strings(&["-c:a", "aac", "-b:a", "320k"]),
+    }
+}
+
+/// The output's length and path, after what the container wants.
+fn output_args(plan: &EncodePlan) -> Vec<String> {
+    let mut args = if plan.prores { Vec::new() } else { strings(&["-movflags", "+faststart"]) };
     args.extend(["-t".into(), plan.seconds.to_string(), plan.out_path.clone()]);
     args
+}
+
+/// Encode piped frames and the sound into the finished video, in one pass.
+pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
+    [strings(&GLOBAL_ARGS), input_args(plan), map_args(plan), video_args(plan.prores), audio_args(plan), output_args(plan)]
+        .concat()
+}
+
+/// Encode piped frames alone into one segment of the video.
+fn segment_args(plan: &EncodePlan, out: &Path) -> Vec<String> {
+    let mut args = [strings(&GLOBAL_ARGS), input_args(plan), strings(&["-map", "0:v:0"]), video_args(plan.prores)].concat();
+    args.push(out.to_string_lossy().into_owned());
+    args
+}
+
+/// Join the segments `list` names, without encoding them again, and add the sound.
+fn join_args(plan: &EncodePlan, list: &Path) -> Vec<String> {
+    let input = strings(&["-f", "concat", "-safe", "0", "-i", &list.to_string_lossy()]);
+    [strings(&GLOBAL_ARGS), input, map_args(plan), strings(&["-c:v", "copy"]), audio_args(plan), output_args(plan)].concat()
 }
 
 pub fn frame_range(from: f64, to: Option<f64>, duration: f64) -> Result<(u64, u64), String> {
@@ -92,7 +137,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
     let mut out = RenderArgs {
         film: args[0].clone().into(), out: args[1].clone().into(), from: 0.0, to: None, at: None,
         size: (3840, 2160), twin: None, audio: None, silent: false, taps: stage::math::TAPS_FULL,
-        software: false, pass: Pass::Final, params: BTreeMap::new(),
+        software: false, pass: Pass::Final, params: BTreeMap::new(), cache: Some(CACHE_DIR.into()),
     };
     let mut i = 2;
     while i < args.len() {
@@ -116,6 +161,8 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
             "--audio" => out.audio = Some(value(flag)?.into()),
             "--taps" => out.taps = value(flag)?.parse().map_err(|_| "--taps must be a number")?,
             "--software" => out.software = true,
+            "--cache" => out.cache = Some(value(flag)?.into()),
+            "--no-cache" => out.cache = None,
             "--silent" => out.silent = true,
             "--pass" => out.pass = Pass::parse(&value(flag)?).ok_or("unknown --pass")?,
             "--param" => {
@@ -298,6 +345,8 @@ impl RenderHooks<'_> {
 
 pub struct Rendered {
     pub frames: u64,
+    /// Frames taken from an earlier render's cache instead of being drawn and encoded.
+    pub reused: u64,
     pub seconds: f64,
     /// The `STUDIO_RENDER_PROFILE` summary, printed after the result line.
     pub profile: Option<String>,
@@ -315,6 +364,23 @@ struct Encoder {
     child: Child,
     out: PathBuf,
     finished: bool,
+}
+
+impl Encoder {
+    /// Run `ffmpeg` with `args`, which write `out`.
+    fn spawn(args: Vec<String>, out: PathBuf, stdin: Stdio) -> Result<Encoder, String> {
+        let child = Command::new("ffmpeg").args(args).stdin(stdin).spawn()
+            .map_err(|e| format!("spawn ffmpeg on PATH: {e}"))?;
+        Ok(Encoder { child, out, finished: false })
+    }
+
+    /// Wait for it to write its file. Close its stdin first.
+    fn finish(&mut self) -> Result<(), String> {
+        let status = self.child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
+        if !status.success() { return Err(format!("ffmpeg exited with {status}")); }
+        self.finished = true;
+        Ok(())
+    }
 }
 
 impl Drop for Encoder {
@@ -407,6 +473,188 @@ fn run_result(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Everything one frame's stage pass reads.
+pub(crate) struct Inputs {
+    pub(crate) state: StageState,
+    pub(crate) twin: Option<Raster>,
+    pub(crate) lifts: Vec<Lift>,
+    pub(crate) rain: Rain,
+    pub(crate) titles: Vec<TitleState>,
+}
+
+/// Works out each frame of one render and draws it on the stage.
+struct Frames<'a> {
+    film: &'a Film,
+    params: &'a BTreeMap<String, f64>,
+    rainfall: Rainfall,
+    size: (u32, u32),
+    pass: Pass,
+    /// The twin and titles the stage holds.
+    uploaded: Option<Arc<Vec<u8>>>,
+    titles_key: Option<String>,
+    profile: RenderProfile,
+    profile_frames: bool,
+}
+
+impl Frames<'_> {
+    /// Play the film and its copy at one frame. Frames must be asked for in order, since
+    /// the film reads the anchors the copy last laid out.
+    fn inputs(&mut self, twin: &mut Twin, frame_index: u64) -> Result<Inputs, String> {
+        let t = frame_index as f64 / FPS as f64;
+        let state_start = Instant::now();
+        let frame = state_at(self.film, t, self.params, &twin.anchors()).map_err(|e| e.to_string())?;
+        let state_elapsed = state_start.elapsed();
+        self.profile.state += state_elapsed;
+        let copy_start = Instant::now();
+        let (raster, lifts) = twin.frame(self.film, &frame, self.params)?;
+        let copy_elapsed = copy_start.elapsed();
+        self.profile.copy += copy_elapsed;
+        if self.profile_frames {
+            let (state_ms, copy_ms) = (state_elapsed.as_secs_f64() * 1000.0, copy_elapsed.as_secs_f64() * 1000.0);
+            eprintln!("profile frame {frame_index}: stateMs={state_ms:.2} copyMs={copy_ms:.2}");
+        }
+        let rain = self.rainfall.frame(frame_index, frame.rain, frame.get("window.lift"), &lifts);
+        Ok(Inputs { state: StageState::from(&frame), twin: raster, lifts, rain, titles: frame.titles })
+    }
+
+    fn draw(&mut self, stage: &mut Stage, inputs: Inputs) -> Result<Vec<u8>, String> {
+        let Inputs { state, twin, lifts, rain, titles } = inputs;
+        let (width, height) = self.size;
+        let mut upload_ms = 0.0;
+        // The player hands back the same buffer while the copy is unchanged; upload only new ones.
+        if let Some(raster) = twin
+            // By value: splitting off raised elements composes a new buffer every frame.
+            && self.uploaded.as_ref() != Some(&raster.rgba)
+        {
+            let upload_start = Instant::now();
+            stage.set_twin(&raster.rgba, raster.width, raster.height).map_err(|e| e.to_string())?;
+            let upload_elapsed = upload_start.elapsed();
+            upload_ms = upload_elapsed.as_secs_f64() * 1000.0;
+            self.profile.upload += upload_elapsed;
+            self.profile.uploads += 1;
+            self.uploaded = Some(raster.rgba);
+        }
+        // Every frame, so a reused stage does not keep another render's.
+        stage.set_rain(rain).map_err(|e| e.to_string())?;
+        let lift_start = Instant::now();
+        stage.set_lifts(lifts).map_err(|e| e.to_string())?;
+        self.profile.upload += lift_start.elapsed();
+        let titles_start = Instant::now();
+        let key = crate::titles::key(&titles, width, height);
+        if self.titles_key.as_ref() != Some(&key) {
+            let raster = crate::titles::render(&titles, width, height);
+            stage.set_titles(raster.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
+            self.titles_key = Some(key);
+        }
+        self.profile.titles += titles_start.elapsed();
+        let stage_start = Instant::now();
+        let pixels = stage.render_pass(&state, self.pass).map_err(|e| e.to_string());
+        let stage_elapsed = stage_start.elapsed();
+        self.profile.stage += stage_elapsed;
+        if self.profile_frames {
+            let stage_ms = stage_elapsed.as_secs_f64() * 1000.0;
+            eprintln!("profile frame {}: uploadMs={upload_ms:.2} stageMs={stage_ms:.2}", state.frame);
+        }
+        pixels
+    }
+}
+
+/// What the render cache holds apart: everything all frames of a render share.
+fn cache_kind(plan: &EncodePlan, args: &RenderArgs, adapter: &str) -> Result<Key, String> {
+    let version = Command::new("ffmpeg").arg("-version").stdin(Stdio::null()).output()
+        .map_err(|e| format!("spawn ffmpeg on PATH: {e}"))?;
+    let mut key = Key::new("render.segment");
+    key.bytes(&version.stdout).str(adapter);
+    key.str(&segment_args(plan, Path::new("segment")).join("\n"));
+    key.str(&format!("{:?}", (args.taps, STAGE_MSAA, args.software, args.pass)));
+    Ok(key)
+}
+
+/// Encode the video in segments, taking the ones an earlier render left in `dir`, then
+/// join them with the sound. Gives how many frames were reused.
+#[allow(clippy::too_many_arguments)]
+fn encode_reusing(
+    dir: &Path,
+    plan: &EncodePlan,
+    args: &RenderArgs,
+    stage: &mut Stage,
+    twin: &mut Twin,
+    frames: &mut Frames,
+    (first, count): (u64, u64),
+    on_frame: &mut dyn FnMut(u64, u64) -> bool,
+) -> Result<u64, String> {
+    let ext = if plan.prores { "mov" } else { "mp4" };
+    let mut segments = Segments::open(dir, ext, cache_kind(plan, args, stage.adapter())?)?;
+    let mut hasher = FrameHasher::default();
+    // Encoders still writing, each with where its segment goes. One may finish while the
+    // next segment is drawn.
+    let mut pending: VecDeque<(Encoder, PathBuf)> = VecDeque::new();
+    let settle = |(mut encoder, path): (Encoder, PathBuf), profile: &mut RenderProfile| -> Result<(), String> {
+        let wait_start = Instant::now();
+        encoder.finish()?;
+        profile.encode_wait += wait_start.elapsed();
+        if let Err(e) = std::fs::rename(&encoder.out, &path) {
+            let _ = std::fs::remove_file(&encoder.out);
+            // Another render may have made the same segment first.
+            if !path.is_file() { return Err(format!("write {}: {e}", path.display())); }
+        }
+        Ok(())
+    };
+
+    let mut paths = Vec::new();
+    let (mut done, mut reused) = (0, 0);
+    let end = first + count;
+    let mut start = first;
+    while start < end {
+        let stop = ((start / SEGMENT_FRAMES + 1) * SEGMENT_FRAMES).min(end);
+        let mut inputs = Vec::new();
+        let mut hashes = Vec::new();
+        for index in start..stop {
+            let mut frame = frames.inputs(twin, index)?;
+            hashes.push(hasher.hash(&mut frame));
+            inputs.push(frame);
+        }
+        let path = segments.path(&hashes);
+        if segments.hit(&path) {
+            for _ in start..stop {
+                reused += 1;
+                done += 1;
+                if !on_frame(done, count) { return Err(STOPPED.into()); }
+            }
+        } else {
+            let partial = segments.partial();
+            let mut encoder = Encoder::spawn(segment_args(plan, &partial), partial, Stdio::piped())?;
+            let mut stdin = encoder.child.stdin.take().ok_or("ffmpeg stdin")?;
+            for frame in inputs {
+                let pixels = frames.draw(stage, frame)?;
+                let write_start = Instant::now();
+                stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
+                frames.profile.write += write_start.elapsed();
+                done += 1;
+                if !on_frame(done, count) { return Err(STOPPED.into()); }
+            }
+            drop(stdin);
+            pending.push_back((encoder, path.clone()));
+            if pending.len() > 1 {
+                settle(pending.pop_front().expect("two are pending"), &mut frames.profile)?;
+            }
+        }
+        paths.push(path);
+        start = stop;
+    }
+    for encoder in pending {
+        settle(encoder, &mut frames.profile)?;
+    }
+
+    let list = segments.list(&paths)?;
+    let _list = Scratch { files: vec![list.clone()], keep: false };
+    let wait_start = Instant::now();
+    Encoder::spawn(join_args(plan, &list), args.out.clone(), Stdio::null())?.finish()?;
+    frames.profile.encode_wait += wait_start.elapsed();
+    segments.trim();
+    Ok(reused)
+}
+
 /// Render `film` as `args` say, writing `args.out`. `twin` gives what the window shows; it
 /// is asked for once the stage is made.
 pub fn render_film<'t>(
@@ -497,62 +745,20 @@ fn render_film_inner<'t>(
         note(&format!("worked out the rain in {:.1}s", asked.elapsed().as_secs_f64()));
     }
 
-    let mut uploaded: Option<Arc<Vec<u8>>> = None;
-    let mut titles_key = None;
-    let mut profile = RenderProfile::default();
-    let profile_frames = std::env::var("STUDIO_RENDER_PROFILE").is_ok_and(|v| v == "frames");
-    let mut render_one = |stage: &mut Stage, twin: &mut Twin, frame_index: u64| -> Result<Vec<u8>, String> {
-        let t = frame_index as f64 / FPS as f64;
-        let state_start = Instant::now();
-        let frame = state_at(film, t, &params, &twin.anchors()).map_err(|e| e.to_string())?;
-        let state_elapsed = state_start.elapsed();
-        let state_ms = state_elapsed.as_secs_f64() * 1000.0;
-        profile.state += state_elapsed;
-        // The player hands back the same buffer while the copy is unchanged; upload only new ones.
-        let copy_start = Instant::now();
-        let (raster, lifts) = twin.frame(film, &frame, &params)?;
-        let copy_elapsed = copy_start.elapsed();
-        let copy_ms = copy_elapsed.as_secs_f64() * 1000.0;
-        profile.copy += copy_elapsed;
-        let mut upload_ms = 0.0;
-        if let Some(raster) = raster
-            // By value: splitting off raised elements composes a new buffer every frame.
-            && uploaded.as_ref() != Some(&raster.rgba)
-        {
-            let upload_start = Instant::now();
-            stage.set_twin(&raster.rgba, raster.width, raster.height).map_err(|e| e.to_string())?;
-            let upload_elapsed = upload_start.elapsed();
-            upload_ms = upload_elapsed.as_secs_f64() * 1000.0;
-            profile.upload += upload_elapsed;
-            profile.uploads += 1;
-            uploaded = Some(raster.rgba);
-        }
-        // Every frame, so a reused stage does not keep another render's.
-        let wet = rainfall.frame(frame_index, frame.rain, frame.get("window.lift"), &lifts);
-        stage.set_rain(wet).map_err(|e| e.to_string())?;
-        let lift_start = Instant::now();
-        stage.set_lifts(lifts).map_err(|e| e.to_string())?;
-        profile.upload += lift_start.elapsed();
-        let titles_start = Instant::now();
-        let key = crate::titles::key(&frame.titles, width, height);
-        if titles_key.as_ref() != Some(&key) {
-            let titles = crate::titles::render(&frame.titles, width, height);
-            stage.set_titles(titles.as_ref().map(|r| r.rgba.as_slice())).map_err(|e| e.to_string())?;
-            titles_key = Some(key);
-        }
-        profile.titles += titles_start.elapsed();
-        let stage_start = Instant::now();
-        let pixels = stage.render_pass(&StageState::from(&frame), args.pass).map_err(|e| e.to_string());
-        let stage_elapsed = stage_start.elapsed();
-        let stage_ms = stage_elapsed.as_secs_f64() * 1000.0;
-        profile.stage += stage_elapsed;
-        if profile_frames {
-            note(&format!("profile frame {frame_index}: stateMs={state_ms:.2} copyMs={copy_ms:.2} uploadMs={upload_ms:.2} stageMs={stage_ms:.2}"));
-        }
-        pixels
+    let mut states = Frames {
+        film,
+        params: &params,
+        rainfall,
+        size: (width, height),
+        pass: args.pass,
+        uploaded: None,
+        titles_key: None,
+        profile: RenderProfile::default(),
+        profile_frames: std::env::var("STUDIO_RENDER_PROFILE").is_ok_and(|v| v == "frames"),
     };
 
     let mut written = 0u64;
+    let mut reused = 0u64;
     if video {
         let plan = EncodePlan {
             width, height, seconds: frames as f64 / FPS as f64, prores: ext == "mov",
@@ -560,37 +766,43 @@ fn render_film_inner<'t>(
             wav_path: audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
             out_path: args.out.to_string_lossy().into_owned(),
         };
-        let child = Command::new("ffmpeg").args(ffmpeg_args(&plan)).stdin(Stdio::piped()).spawn()
-            .map_err(|e| format!("spawn ffmpeg on PATH: {e}"))?;
-        let mut encoder = Encoder { child, out: args.out.clone(), finished: false };
-        let mut stdin = encoder.child.stdin.take().ok_or("ffmpeg stdin")?;
-        for index in 0..frames {
-            let pixels = render_one(&mut *stage, &mut twin, first + index)?;
-            let write_start = Instant::now();
-            stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
-            profile.write += write_start.elapsed();
-            written += 1;
-            if !on_frame(index + 1, frames) {
-                return Err(STOPPED.into());
+        if let Some(dir) = &args.cache {
+            reused = encode_reusing(dir, &plan, args, &mut *stage, &mut twin, &mut states, (first, frames), on_frame)?;
+            written = frames;
+            if reused > 0 {
+                note(&format!("reused {reused} of {frames} frames from an earlier render"));
             }
+        } else {
+            let mut encoder = Encoder::spawn(ffmpeg_args(&plan), args.out.clone(), Stdio::piped())?;
+            let mut stdin = encoder.child.stdin.take().ok_or("ffmpeg stdin")?;
+            for index in 0..frames {
+                let inputs = states.inputs(&mut twin, first + index)?;
+                let pixels = states.draw(&mut *stage, inputs)?;
+                let write_start = Instant::now();
+                stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
+                states.profile.write += write_start.elapsed();
+                written += 1;
+                if !on_frame(index + 1, frames) {
+                    return Err(STOPPED.into());
+                }
+            }
+            drop(stdin);
+            let wait_start = Instant::now();
+            encoder.finish()?;
+            states.profile.encode_wait += wait_start.elapsed();
         }
-        drop(stdin);
-        let wait_start = Instant::now();
-        let status = encoder.child.wait().map_err(|e| format!("wait ffmpeg: {e}"))?;
-        profile.encode_wait += wait_start.elapsed();
         drop(scratch);
-        if !status.success() { return Err(format!("ffmpeg exited with {status}")); }
-        encoder.finished = true;
     } else {
         // Frames written to a directory are removed again if the render stops or fails.
         let mut frames_written = Scratch::default();
         if !single_png { std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?; }
         for index in 0..frames {
-            let pixels = render_one(&mut *stage, &mut twin, first + index)?;
+            let inputs = states.inputs(&mut twin, first + index)?;
+            let pixels = states.draw(&mut *stage, inputs)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
             let write_start = Instant::now();
             write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
-            profile.write += write_start.elapsed();
+            states.profile.write += write_start.elapsed();
             frames_written.files.push(path);
             written += 1;
             if !on_frame(index + 1, frames) {
@@ -599,6 +811,7 @@ fn render_film_inner<'t>(
         }
         frames_written.keep = true;
     }
+    let profile = states.profile;
     let seconds = start.elapsed().as_secs_f64();
     let profile = std::env::var_os("STUDIO_RENDER_PROFILE").is_some().then(|| {
         let copy = twin.copy_profile();
@@ -619,5 +832,5 @@ fn render_film_inner<'t>(
             profile.encode_wait.as_secs_f64() * 1000.0,
         )
     });
-    Ok(Rendered { frames: written, seconds, profile })
+    Ok(Rendered { frames: written, reused, seconds, profile })
 }

@@ -8,4 +8,5 @@ pub mod raster;
 pub mod sequence;
 pub mod twin;
 pub mod render;
+mod reuse;
 pub mod titles;
