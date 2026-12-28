@@ -60,6 +60,10 @@ const COPY: &str = r##"<!doctype html><html><head><style>
 </style></head><body><div class="toast"></div></body></html>"##;
 
 fn render(dir: &Path, film: &str, out: &str, cache: Option<&str>) -> Rendered {
+    render_as(dir, film, out, cache, false)
+}
+
+fn render_as(dir: &Path, film: &str, out: &str, cache: Option<&str>, transparent: bool) -> Rendered {
     let film_path = dir.join("reuse.film.json");
     std::fs::write(&film_path, film).unwrap();
     let mut args: RenderArgs = parse_args(&["reuse.film.json".into(), out.into()]).unwrap();
@@ -69,6 +73,7 @@ fn render(dir: &Path, film: &str, out: &str, cache: Option<&str>) -> Rendered {
     args.taps = 1;
     args.software = true;
     args.cache = cache.map(|name| dir.join(name));
+    args.transparent = transparent;
     let mut twin = TwinSource::load(Some(&dir.join("copy.html"))).unwrap();
     let film = Film::from_json(film).unwrap();
     let mut progress = Vec::new();
@@ -156,4 +161,47 @@ fn a_video_rendered_again_redraws_only_what_changed() {
     // Without a cache nothing is reused.
     assert_eq!(render(dir, FILM, "uncached.mp4", None).reused, 0);
     assert_eq!(frame_count(&dir.join("uncached.mp4")), 72);
+}
+
+/// The alpha of one decoded frame's corner and centre.
+fn alpha(path: &Path, frame: usize) -> (u8, u8) {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:v", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&out.stderr));
+    let pixels = &out.stdout[frame * 64 * 36 * 4..];
+    (pixels[3], pixels[(18 * 64 + 32) * 4 + 3])
+}
+
+#[test]
+fn a_transparent_video_keeps_its_alpha_through_the_cache() {
+    let found = Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if found.is_err() {
+        eprintln!("skipping a_transparent_video_keeps_its_alpha_through_the_cache: ffmpeg must be on PATH");
+        return;
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let temp = Temp(std::env::temp_dir().join(format!("studio-render-clear-{}-{nanos}", std::process::id())));
+    let dir = temp.0.as_path();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("copy.html"), COPY).unwrap();
+    // Far enough back to see round the window.
+    let film = FILM
+        .replace(r#""camera.distance": 1800"#, r#""camera.distance": 4000"#)
+        .replace(r#""dof.focusDistance": 1800"#, r#""dof.focusDistance": 4000"#)
+        .replace(r#""window.lift": 0"#, r#""window.lift": 40"#);
+    let cache = Some("cache");
+
+    // An opaque render's segments are never taken for a transparent one's.
+    assert_eq!(render(dir, &film, "opaque.mov", cache).reused, 0);
+    assert_eq!(render_as(dir, &film, "first.mov", cache, true).reused, 0);
+    assert_eq!(render_as(dir, &film, "again.mov", cache, true).reused, 72);
+    assert_same(&dir.join("first.mov"), &dir.join("again.mov"));
+    for frame in [0, 30, 71] {
+        assert_eq!(alpha(&dir.join("again.mov"), frame), (0, 255), "frame {frame}");
+        assert_eq!(alpha(&dir.join("opaque.mov"), frame), (255, 255), "frame {frame}");
+    }
 }

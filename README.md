@@ -52,6 +52,7 @@ Render the inkling trailer film (the copy fixtures are the stand-in app):
 ```sh
 target/release/studio render fixtures/film/inkling.film.json out.mp4 --twin copies/inkling/index.html
 target/release/studio render fixtures/film/inkling.film.json out.mov --twin copies/inkling/index.html   # ProRes 4444
+target/release/studio render fixtures/film/inkling.film.json clear.mov --twin copies/inkling/index.html --transparent   # see-through round the window
 target/release/studio copy copies/inkling/index.html out-copy 1440 900 2                                # layer render: color/base/anchor/id/text pngs + boxes.json
 target/release/studio sound fixtures/film/inkling.film.json out.wav --stems stems
 target/release/film show fixtures/film/inkling.film.json
@@ -86,7 +87,7 @@ Not yet ported or started (see `docs/port-plan.md`):
 Known gaps and follow-ups:
 
 - Copy layer filtering does not propagate into subdocuments.
-- The ProRes `.mov` has no alpha channel: there is no transparent export. Playback in video editors is untested.
+- Playback of the ProRes `.mov`, opaque or transparent, in video editors is untested. There is no transparent format for the web (WebM with alpha).
 - Blitz gaps are catalogued in `docs/renderer.md`.
 
 ## Branches

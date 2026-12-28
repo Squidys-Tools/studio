@@ -31,6 +31,8 @@ pub struct RenderArgs {
     pub software: bool,
     pub pass: Pass,
     pub params: BTreeMap<String, f64>,
+    /// See-through round the window: a `.mov` with alpha, or PNGs with it.
+    pub transparent: bool,
     /// Where a video keeps what it encoded, so the next render redraws only what changed
     /// (see `crate::reuse`). `None` renders in one pass and keeps nothing.
     pub cache: Option<PathBuf>,
@@ -46,6 +48,8 @@ pub struct EncodePlan {
     pub from: f64,
     pub seconds: f64,
     pub prores: bool,
+    /// Keep the frames' alpha, which only ProRes can.
+    pub alpha: bool,
     pub wav_path: Option<String>,
     pub out_path: String,
 }
@@ -71,12 +75,12 @@ fn map_args(plan: &EncodePlan) -> Vec<String> {
     args
 }
 
-fn video_args(prores: bool) -> Vec<String> {
+fn video_args(prores: bool, alpha: bool) -> Vec<String> {
     // The stage's frames are already top-row-first, so unlike WebGL this chain has no vflip.
     let mut args = strings(&["-vf", "scale=out_color_matrix=bt709"]);
     if prores {
         args.extend(strings(&[
-            "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuv444p10le", "-bsf:v",
+            "-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", if alpha { "yuva444p10le" } else { "yuv444p10le" }, "-bsf:v",
             "prores_metadata=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
         ]));
     } else {
@@ -105,13 +109,13 @@ fn output_args(plan: &EncodePlan) -> Vec<String> {
 
 /// Encode piped frames and the sound into the finished video, in one pass.
 pub fn ffmpeg_args(plan: &EncodePlan) -> Vec<String> {
-    [strings(&GLOBAL_ARGS), input_args(plan), map_args(plan), video_args(plan.prores), audio_args(plan), output_args(plan)]
+    [strings(&GLOBAL_ARGS), input_args(plan), map_args(plan), video_args(plan.prores, plan.alpha), audio_args(plan), output_args(plan)]
         .concat()
 }
 
 /// Encode piped frames alone into one segment of the video.
 fn segment_args(plan: &EncodePlan, out: &Path) -> Vec<String> {
-    let mut args = [strings(&GLOBAL_ARGS), input_args(plan), strings(&["-map", "0:v:0"]), video_args(plan.prores)].concat();
+    let mut args = [strings(&GLOBAL_ARGS), input_args(plan), strings(&["-map", "0:v:0"]), video_args(plan.prores, plan.alpha)].concat();
     args.push(out.to_string_lossy().into_owned());
     args
 }
@@ -137,7 +141,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
     let mut out = RenderArgs {
         film: args[0].clone().into(), out: args[1].clone().into(), from: 0.0, to: None, at: None,
         size: (3840, 2160), twin: None, audio: None, silent: false, taps: stage::math::TAPS_FULL,
-        software: false, pass: Pass::Final, params: BTreeMap::new(), cache: Some(CACHE_DIR.into()),
+        software: false, pass: Pass::Final, params: BTreeMap::new(), transparent: false, cache: Some(CACHE_DIR.into()),
     };
     let mut i = 2;
     while i < args.len() {
@@ -164,6 +168,7 @@ pub fn parse_args(args: &[String]) -> Result<RenderArgs, String> {
             "--cache" => out.cache = Some(value(flag)?.into()),
             "--no-cache" => out.cache = None,
             "--silent" => out.silent = true,
+            "--transparent" => out.transparent = true,
             "--pass" => out.pass = Pass::parse(&value(flag)?).ok_or("unknown --pass")?,
             "--param" => {
                 let v = value(flag)?;
@@ -489,6 +494,7 @@ struct Frames<'a> {
     rainfall: Rainfall,
     size: (u32, u32),
     pass: Pass,
+    transparent: bool,
     /// The twin and titles the stage holds.
     uploaded: Option<Arc<Vec<u8>>>,
     titles_key: Option<String>,
@@ -514,7 +520,8 @@ impl Frames<'_> {
             eprintln!("profile frame {frame_index}: stateMs={state_ms:.2} copyMs={copy_ms:.2}");
         }
         let rain = self.rainfall.frame(frame_index, frame.rain, frame.get("window.lift"), &lifts);
-        Ok(Inputs { state: StageState::from(&frame), twin: raster, lifts, rain, titles: frame.titles })
+        let state = StageState { transparent: self.transparent, ..StageState::from(&frame) };
+        Ok(Inputs { state, twin: raster, lifts, rain, titles: frame.titles })
     }
 
     fn draw(&mut self, stage: &mut Stage, inputs: Inputs) -> Result<Vec<u8>, String> {
@@ -687,6 +694,14 @@ fn render_film_inner<'t>(
     let RenderHooks { frame: on_frame, note } = hooks;
     let params = film.resolve_params(&args.params).map_err(|e| e.to_string())?;
     let (width, height) = args.size;
+    if args.transparent {
+        if args.out.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")) {
+            return Err("H.264 has no alpha: a transparent video needs a .mov (ProRes 4444)".into());
+        }
+        if args.pass != Pass::Final {
+            return Err("only the final pass can be transparent".into());
+        }
+    }
     let mut owned = None;
     let stage = match stage {
         Some(stage) => stage,
@@ -751,6 +766,7 @@ fn render_film_inner<'t>(
         rainfall,
         size: (width, height),
         pass: args.pass,
+        transparent: args.transparent,
         uploaded: None,
         titles_key: None,
         profile: RenderProfile::default(),
@@ -761,7 +777,7 @@ fn render_film_inner<'t>(
     let mut reused = 0u64;
     if video {
         let plan = EncodePlan {
-            width, height, seconds: frames as f64 / FPS as f64, prores: ext == "mov",
+            width, height, seconds: frames as f64 / FPS as f64, prores: ext == "mov", alpha: args.transparent,
             from: if mixed.is_some() { 0.0 } else { clip_from },
             wav_path: audio.as_ref().map(|p| p.to_string_lossy().into_owned()),
             out_path: args.out.to_string_lossy().into_owned(),

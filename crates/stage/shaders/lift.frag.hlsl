@@ -23,5 +23,6 @@ float4 main(PSIn input) : SV_Target0 {
     float3 encoded = saturate(texel.rgb / texel.a);
     float3 colour = encoded <= 0.04045 ? encoded / 12.92 : pow((encoded + 0.055) / 1.055, 2.4);
     colour = lightTwin(colour, px, footprint2, input, lightPool(input.worldPosition), uParams.x, uParams.y);
-    return float4(colour, texel.a);
+    // Premultiplied, as the blend takes it: a soft edge adds only its share.
+    return float4(colour * texel.a, texel.a);
 }

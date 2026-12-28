@@ -27,6 +27,7 @@ fn state(frame: u64) -> StageState {
         glass_sheen: 0.08,
         lift: 0.0,
         frame,
+        transparent: false,
     }
 }
 

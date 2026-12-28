@@ -132,6 +132,33 @@ fn a_raised_element_floats_over_the_window_with_a_shadow() {
 }
 
 #[test]
+fn a_raised_elements_soft_edge_adds_only_its_share() {
+    let (w, h) = (160, 90);
+    let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 4, software: true }).unwrap();
+    stage.set_twin(&vec![60; 2880 * 1800 * 4], 2880, 1800).unwrap();
+    let film = film();
+    let params = film.resolve_params(&BTreeMap::new()).unwrap();
+    let mut state = StageState::from(&state_at(&film, 12.0, &params, &Anchors::default()).unwrap());
+    state.blur = 0.0;
+    state.grain = 0.0;
+    let bare = stage.render(&state).unwrap();
+    // White at one step of alpha, premultiplied, as an antialiased edge or a glow ends.
+    stage
+        .set_lifts(vec![Lift {
+            rgba: [1, 1, 1, 1].repeat(800 * 600),
+            origin: [1040, 600],
+            size: [800, 600],
+            border_box: [1040.0, 600.0, 1040.0, 600.0],
+            height: 20.0,
+        }])
+        .unwrap();
+    let faint = stage.render(&state).unwrap();
+    let most = bare.iter().zip(&faint).map(|(b, f)| b.abs_diff(*f)).max().unwrap();
+    // One step of white in linear light is a few steps of sRGB on a dark window.
+    assert!(most <= 8, "an all but invisible element changes pixels by {most}");
+}
+
+#[test]
 fn rain_falls_behind_and_in_front_of_a_raised_element() {
     let (w, h) = (320, 180);
     let mut stage = Stage::new(w, h, Options { taps: 16, msaa: 4, software: true }).unwrap();
