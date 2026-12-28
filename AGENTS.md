@@ -9,7 +9,7 @@ New here: read `README.md` first. It covers the toolchain, how to build, test an
 - Everything works on Windows and Linux; keep it so, and put what one of them needs behind `cfg`. On Windows use Rust `x86_64-pc-windows-gnu`; never install or select MSVC.
 - After editing a shader in `crates/stage/shaders/`, run `build.sh` there and commit `spv/`.
 - `vendor/` holds our Blitz, Stylo and Taffy forks. Edit them in place like our own code; keep each change minimal so it applies to a newer upstream.
-- Run tests with `cargo test --release`. The film CLI shift test is flaky and passes on rerun; see `README.md`.
+- Run tests with `cargo test --release`.
 - When a copy renders wrong, fix the renderer, not the copy. Add a fixture in `fixtures/renderer/` and a case in `crates/studio/tests/renderer.rs` that fails without the fix.
 - Scratch output goes in `.scratch/`, which is ignored. Commit no captured app screenshots, user data or machine paths.
 - Start servers and Electron detached, and stop only the PIDs you started.

@@ -86,14 +86,8 @@ Not yet ported or started (see `docs/port-plan.md`):
 Known gaps and follow-ups:
 
 - Copy layer filtering does not propagate into subdocuments.
-- Transparent ProRes and playback in video editors are untested; UNC/remote pipe rejection is untested; pipe clients do not authenticate the server.
+- The ProRes `.mov` has no alpha channel: there is no transparent export. Playback in video editors is untested.
 - Blitz gaps are catalogued in `docs/renderer.md` (filters and backdrop-filters render nothing, among others).
-
-## Known flaky tests
-
-- `crates/film/tests/cli.rs::a_shift_op_moves_what_the_shift_command_moves_and_says_what_reads_t_once` — temp-directory/PID-reuse flake.
-
-It passes on rerun. The flake is in the test, not in what it tests.
 
 ## Branches
 
