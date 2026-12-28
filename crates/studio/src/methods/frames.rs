@@ -7,13 +7,13 @@ use crate::copy_assets::{CopyAssets, FileStat};
 use crate::play::CopyPlayer;
 use crate::raster::encode_png;
 use crate::render::{self, RenderArgs, RenderHooks, Twin, TWIN_HEIGHT, TWIN_SCALE, TWIN_WIDTH};
+use crate::reuse::Key;
 use api::{Ctx, Failure, Registry, Session};
 use film::Anchors;
 use film::cli::Loaded;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,41 +44,6 @@ pub(crate) fn check_time(t: f64) -> Result<f64, Failure> {
         Ok(t)
     } else {
         Err(Failure::new(format!("t must be a time in seconds, not {t}")))
-    }
-}
-
-/// Everything that made a frame, hashed into its file name. Each part is length-prefixed,
-/// so no two different lists of parts hash the same bytes.
-struct Key(Vec<u8>);
-
-impl Key {
-    fn new(kind: &str) -> Key {
-        let mut key = Key(Vec::new());
-        // A new build may paint differently.
-        key.str(kind).str(api::COMMIT);
-        key
-    }
-
-    fn bytes(&mut self, b: &[u8]) -> &mut Key {
-        self.0.extend((b.len() as u64).to_le_bytes());
-        self.0.extend(b);
-        self
-    }
-
-    fn str(&mut self, s: &str) -> &mut Key {
-        self.bytes(s.as_bytes())
-    }
-
-    fn num(&mut self, v: f64) -> &mut Key {
-        self.bytes(&v.to_bits().to_le_bytes())
-    }
-
-    /// 128 bits as hex: two independently seeded hashes.
-    fn hex(&self) -> String {
-        let hash = |seed: u64| {
-            foldhash::quality::FixedState::with_seed(seed).hash_one(self.0.as_slice())
-        };
-        format!("{:016x}{:016x}", hash(0x5354_5544_494f_0003), hash(0x5354_5544_494f_0004))
     }
 }
 
@@ -641,6 +606,7 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
         pass,
         params: p.params.clone(),
         transparent: p.transparent,
+        cache: None,
     };
     let stage_key = (width, height, taps, render::STAGE_MSAA, p.software);
     let stages = session.extra::<Stages>();

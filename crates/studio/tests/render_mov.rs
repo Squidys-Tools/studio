@@ -125,6 +125,7 @@ fn tiny_mov_is_prores_4444_with_bt709_sound() {
         pass: Pass::Final,
         params: Default::default(),
         transparent: false,
+        cache: None,
     };
     let rendered =
         RenderHooks::quiet(|hooks| render_film(&film, &args, || Ok(Twin::None), hooks)).unwrap();
@@ -250,6 +251,7 @@ fn a_transparent_mov_keeps_its_alpha() {
         pass: Pass::Final,
         params: Default::default(),
         transparent: true,
+        cache: None,
     };
     let render = |args: &RenderArgs| {
         RenderHooks::quiet(|hooks| render_film(&film, args, || Ok(Twin::None), hooks))
