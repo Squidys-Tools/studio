@@ -30,6 +30,28 @@ pub fn pipe_path(name: Option<&str>) -> String {
     }
 }
 
+/// Whether the process at the other end of a socket may be talked to: this user's, or
+/// root's, which needs no socket to reach either side.
+fn trusted(uid: u32) -> bool {
+    uid == user() || uid == 0
+}
+
+/// A client's end of the socket.
+pub type Connection = UnixStream;
+
+/// Connect to the server at `path`, refusing one that another user runs. A name in a shared
+/// directory can be taken before the real server gets there, so a client must not send a
+/// film to whatever answers.
+pub async fn connect(path: &str) -> Result<Connection, String> {
+    let at = |e: std::io::Error| format!("{path}: {e}");
+    let conn = UnixStream::connect(path).await.map_err(at)?;
+    let server = conn.peer_cred().map_err(at)?.uid();
+    if !trusted(server) {
+        return Err(format!("{path}: refusing a server run by another user (uid {server})"));
+    }
+    Ok(conn)
+}
+
 /// Make the socket's directory if it is missing, for this user alone. One that is already
 /// there must not be another user's, who could swap the socket for their own.
 fn prepare_dir(dir: &Path) -> Result<(), String> {
@@ -93,7 +115,7 @@ impl Listener {
             }
         };
         match conn.peer_cred() {
-            Ok(peer) if peer.uid() == user() || peer.uid() == 0 => Ok(Some(conn)),
+            Ok(peer) if trusted(peer.uid()) => Ok(Some(conn)),
             _ => Ok(None),
         }
     }
@@ -108,6 +130,13 @@ impl Drop for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_user_and_root_are_trusted() {
+        assert!(trusted(user()));
+        assert!(trusted(0));
+        assert!(!trusted(user().wrapping_add(1).max(1)));
+    }
 
     #[tokio::test]
     async fn a_socket_is_private_exclusive_and_replaced_once_its_server_is_gone() {

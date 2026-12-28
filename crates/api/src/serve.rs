@@ -9,7 +9,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::task::JoinHandle;
 
 /// Where clients connect: a named pipe on Windows, a Unix socket elsewhere. Both let in
-/// only the user who started the server (and the system itself).
+/// only the user who started the server (and the system itself), and `connect` checks the
+/// other way round: that the server it reached is this user's.
 #[cfg(windows)]
 #[path = "serve/pipe.rs"]
 mod transport;
@@ -17,7 +18,7 @@ mod transport;
 #[path = "serve/socket.rs"]
 mod transport;
 
-pub use transport::pipe_path;
+pub use transport::{connect, pipe_path, Connection};
 use transport::Listener;
 
 /// How often the session looks for films changed on disk.

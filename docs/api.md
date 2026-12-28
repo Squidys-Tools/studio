@@ -16,7 +16,9 @@ studio api methods | schema
 
 `--root` is the project directory that relative paths resolve against; it defaults to the current directory.
 
-Nothing listens on the network. A pipe is local to the machine, and the server gives it a DACL that lets in only the user who started it and SYSTEM (a pipe's default security would also let Everyone read it). A socket has mode 0600, and the server also turns away a client that is neither that user nor root.
+Nothing listens on the network. A pipe is local to the machine, and the server gives it a DACL that lets in only the user who started it and SYSTEM (a pipe's default security would also let Everyone read it). A socket has mode 0600, and the server also turns away a client that is neither that user nor root. The pipe also refuses a client that reaches it over the network, as `\\host\pipe\studio`.
+
+A client checks the server too, before it sends anything: a pipe or socket name that no server holds yet can be taken by another user's process. On Windows the pipe's owner must be the client's own user (the server writes it explicitly), and the pipe is opened with `SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION` so the server cannot act as the client. Elsewhere the peer's uid on the socket must be the client's own, or root's. Rust clients get this from `api::serve::connect`; a client in another language does the same.
 
 ## Wire format
 
