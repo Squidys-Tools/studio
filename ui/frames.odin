@@ -174,10 +174,7 @@ fetch :: proc(link: ^Link, request: Frame_Request) -> (done: Frame_Done, gone: b
 	done.path = strings.clone(frame.path)
 	done.unchanged = frame.path == request.have
 	if !done.unchanged {
-		full := frame.path
-		if !os.is_absolute_path(full) {
-			full = strings.concatenate({link.root, "/", frame.path}, context.temp_allocator)
-		}
+		full := server_path(link, frame.path)
 		data, err := os.read_entire_file(full, context.temp_allocator)
 		w, h, channels: c.int
 		pixels: [^]byte

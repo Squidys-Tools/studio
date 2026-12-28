@@ -2,13 +2,17 @@
 //! `studio render` and `studio sound`, running the same code, with progress per frame.
 //! A cancel stops a sequence or a render between frames.
 
-use super::frames::{check_time, film, film_of, parse_pass, read_input};
+use super::frames::{
+    Key, check_time, film, film_of, frames_dir, parse_pass, read_input, write_whole,
+};
+use super::scratch;
 use crate::render::{self, RenderArgs, RenderHooks, TwinSource};
 use crate::sequence::{self, Duplicates, SequenceReport, SequenceRequest};
 use api::{Failure, JobCtx, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Instant;
 
 // ---------------------------------------------------------------- copy.sequence
@@ -184,8 +188,10 @@ fn render_start(job: &JobCtx, p: RenderParams) -> Result<Rendered, Failure> {
 pub struct BounceParams {
     /// The film, relative to the root.
     pub film: String,
-    /// The WAV to write, relative to the root.
-    pub out: String,
+    /// The WAV to write, relative to the root. Without one it goes under `.scratch/api`, and
+    /// a film that has not changed is not mixed again.
+    #[serde(default)]
+    pub out: Option<String>,
     /// A directory for each stem's WAV and the reverb return's, as `--stems`.
     #[serde(default)]
     pub stems: Option<String>,
@@ -196,6 +202,10 @@ pub struct BounceParams {
 #[serde(rename_all = "camelCase")]
 pub struct Bounced {
     pub text: String,
+    /// The WAV, relative to the root unless `out` was not.
+    pub path: String,
+    /// Whether the file was already there from the same request.
+    pub reused: bool,
     /// Seconds of sound.
     pub duration: f64,
     /// Integrated loudness in LUFS.
@@ -211,20 +221,48 @@ fn sound_bounce(job: &JobCtx, p: BounceParams) -> Result<Bounced, Failure> {
     if !job.progress(0, 1) {
         return Err("the bounce was stopped".into());
     }
-    let stems = p.stems.as_deref().map(|s| session.resolve(s));
-    let b = sound::cli::bounce(
-        film(&loaded),
-        &p.film,
-        &session.resolve(&p.out),
-        stems.as_deref(),
-    )?;
+    let mix = |out: &Path| -> Result<Bounced, Failure> {
+        let stems = p.stems.as_deref().map(|s| session.resolve(s));
+        let b = sound::cli::bounce(film(&loaded), &p.film, out, stems.as_deref())?;
+        Ok(Bounced {
+            text: format!("{}\n", sound::cli::bounce_line(&b)),
+            path: String::new(),
+            reused: false,
+            duration: b.duration,
+            integrated: b.integrated,
+            true_peak: b.true_peak,
+        })
+    };
+    let done = match &p.out {
+        Some(out) => Bounced { path: out.clone(), ..mix(&session.resolve(out))? },
+        None => {
+            let dir = frames_dir(session)?;
+            let mut key = Key::new("sound.bounce");
+            key.str(&loaded.text);
+            let wav = dir.join(format!("sound-{}.wav", key.hex()));
+            // The facts are written last, so with them the WAV is whole. Stems go where the
+            // request says, so they are written every time.
+            let facts = wav.with_extension("json");
+            let had = std::fs::read(&facts).ok().and_then(|b| serde_json::from_slice(&b).ok());
+            match had {
+                Some(done) if wav.is_file() && p.stems.is_none() => {
+                    scratch::used(&wav);
+                    Bounced { reused: true, ..done }
+                }
+                _ => {
+                    let partial = dir.join(format!("sound-{}.{}.partial.wav", key.hex(), job.id));
+                    let done = Bounced { path: session.film_name(&wav), ..mix(&partial)? };
+                    std::fs::rename(&partial, &wav)
+                        .map_err(|e| Failure::new(format!("{}: {e}", wav.display())))?;
+                    write_whole(&facts, &serde_json::to_vec(&done).map_err(|e| e.to_string())?)?;
+                    scratch::wrote(&dir);
+                    done
+                }
+            }
+        }
+    };
     job.progress(1, 1);
-    Ok(Bounced {
-        text: format!("{}\n", sound::cli::bounce_line(&b)),
-        duration: b.duration,
-        integrated: b.integrated,
-        true_peak: b.true_peak,
-    })
+    Ok(done)
 }
 
 pub fn add(r: &mut Registry) {

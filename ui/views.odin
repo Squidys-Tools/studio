@@ -68,6 +68,10 @@ top_bar :: proc(ui: ^Ui, app: ^App, rect: Rect) -> (film_picker, copy_picker: Re
 	case .Stopped:
 		text, color = "Studio stopped", DANGER
 	case .Ready:
+		if playing, tint, on := play_status(app); on {
+			text, color = playing, tint
+			break
+		}
 		// Only once it has taken long enough to wonder about.
 		if app.busy && now(app) - app.busy_since > 0.25 {
 			text, color = "Rendering…", ACCENT
@@ -208,12 +212,15 @@ transport :: proc(ui: ^Ui, app: ^App, rect: Rect) {
 	if icon_button(ui, "back", cut_left(&bar, BUTTON), .Step_Back, app.frame > 0) {
 		go_to(app, app.frame - 1)
 	}
+	play_button(ui, app, cut_left(&bar, BUTTON))
 	if icon_button(ui, "forward", cut_left(&bar, BUTTON), .Step_Forward, app.frame < film.frames - 1) {
 		go_to(app, app.frame + 1)
 	}
 	if icon_button(ui, "next", cut_left(&bar, BUTTON), .Next, app.frame < film.frames - 1) {
 		go_to_shot(app, 1)
 	}
+	cut_left(&bar, 6)
+	play_options(ui, app, cut_left(&bar, BUTTON), cut_left(&bar, BUTTON))
 	cut_left(&bar, 10)
 	at := timecode(app.frame, film.fps)
 	label(ui, cut_left(&bar, text_width(ui, .Mono, TEXT_LG, at) + 10), at, INK_STRONG, TEXT_LG, .Mono)

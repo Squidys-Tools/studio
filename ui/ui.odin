@@ -202,6 +202,11 @@ Icon :: enum {
 	Step_Forward,
 	Previous,
 	Next,
+	Play,
+	Pause,
+	Loop,
+	Sound,
+	Muted,
 	Fit,
 }
 
@@ -226,6 +231,25 @@ icon :: proc(ui: ^Ui, rect: Rect, which: Icon, color: gfx.Color) {
 	case .Next:
 		stroke(ui, x, y, color, {5, 4.5}, {8.5, 8}, {5, 11.5})
 		stroke(ui, x, y, color, {11, 4.5}, {11, 11.5})
+	case .Play:
+		stroke(ui, x, y, color, {5.5, 4}, {12, 8}, {5.5, 12}, {5.5, 4})
+	case .Pause:
+		stroke(ui, x, y, color, {5.5, 4}, {5.5, 12})
+		stroke(ui, x, y, color, {10.5, 4}, {10.5, 12})
+	case .Loop:
+		stroke(ui, x, y, color, {11, 2.5}, {13, 4.5}, {11, 6.5})
+		stroke(ui, x, y, color, {13, 4.5}, {4, 4.5}, {3, 5.5}, {3, 7.5})
+		stroke(ui, x, y, color, {5, 13.5}, {3, 11.5}, {5, 9.5})
+		stroke(ui, x, y, color, {3, 11.5}, {12, 11.5}, {13, 10.5}, {13, 8.5})
+	case .Sound, .Muted:
+		stroke(ui, x, y, color, {2.5, 6.3}, {5, 6.3}, {8, 3.8}, {8, 12.2}, {5, 9.7}, {2.5, 9.7}, {2.5, 6.3})
+		if which == .Sound {
+			stroke(ui, x, y, color, {10.6, 6}, {11.4, 8}, {10.6, 10})
+			stroke(ui, x, y, color, {12.6, 4.4}, {13.9, 8}, {12.6, 11.6})
+		} else {
+			stroke(ui, x, y, color, {10.8, 6.4}, {14, 9.6})
+			stroke(ui, x, y, color, {14, 6.4}, {10.8, 9.6})
+		}
 	case .Fit:
 		stroke(ui, x, y, color, {5, 5.5}, {2.5, 8}, {5, 10.5})
 		stroke(ui, x, y, color, {11, 5.5}, {13.5, 8}, {11, 10.5})
@@ -233,15 +257,16 @@ icon :: proc(ui: ^Ui, rect: Rect, which: Icon, color: gfx.Color) {
 	}
 }
 
-icon_button :: proc(ui: ^Ui, name: string, rect: Rect, which: Icon, enabled := true) -> bool {
+// `on` is for a button that stays pressed.
+icon_button :: proc(ui: ^Ui, name: string, rect: Rect, which: Icon, enabled := true, on := false) -> bool {
 	if !enabled {
 		icon(ui, rect, which, BORDER_STRONG)
 		return false
 	}
-	on := interact(ui, id(name), rect)
-	box(ui, rect, fade(HOVER, on.glow), RADIUS_CONTROL)
-	icon(ui, rect, which, mix(INK_SOFT, INK_STRONG, on.glow))
-	return on.clicked
+	pointer := interact(ui, id(name), rect)
+	box(ui, rect, fade(HOVER, pointer.glow), RADIUS_CONTROL)
+	icon(ui, rect, which, ACCENT_STRONG if on else mix(INK_SOFT, INK_STRONG, pointer.glow))
+	return pointer.clicked
 }
 
 text_button :: proc(ui: ^Ui, name: string, rect: Rect, text: string) -> bool {

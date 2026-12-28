@@ -16,7 +16,7 @@ const GRACE: Duration = Duration::from_secs(120);
 /// How many frames are written between looks at the directory.
 const EVERY: u32 = 32;
 
-/// Note that a frame on disk was asked for again, as its access time. Its modification time
+/// Note that a file here was asked for again, as its access time. Its modification time
 /// stays when it was painted.
 pub fn used(path: &Path) {
     // It is only the order they go in, so a failure is not worth reporting.
@@ -26,7 +26,7 @@ pub fn used(path: &Path) {
         .and_then(|f| f.set_times(FileTimes::new().set_accessed(SystemTime::now())));
 }
 
-/// Call after writing a frame into `dir`; now and then it deletes old ones.
+/// Call after writing a file into `dir`; now and then it deletes old ones.
 pub fn wrote(dir: &Path) {
     static WRITTEN: AtomicU32 = AtomicU32::new(0);
     if WRITTEN.fetch_add(1, Ordering::Relaxed) % EVERY == 0 {
@@ -34,18 +34,19 @@ pub fn wrote(dir: &Path) {
     }
 }
 
-/// Only what frames.rs writes; anything else in the directory is not ours to delete.
-fn is_frame(name: &str) -> bool {
-    (name.starts_with("stage-") || name.starts_with("copy-"))
-        && name.ends_with(".png")
-        && !name.contains(".partial")
+/// Only the frames and mixes the methods here write; anything else in the directory is not
+/// ours to delete.
+fn is_ours(name: &str) -> bool {
+    let frame = (name.starts_with("stage-") || name.starts_with("copy-")) && name.ends_with(".png");
+    let mix = name.starts_with("sound-") && name.ends_with(".wav");
+    (frame || mix) && !name.contains(".partial")
 }
 
 fn trim(dir: &Path, budget: u64, grace: Duration) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut frames: Vec<(SystemTime, u64, PathBuf)> = entries
         .flatten()
-        .filter(|e| is_frame(&e.file_name().to_string_lossy()))
+        .filter(|e| is_ours(&e.file_name().to_string_lossy()))
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             let used = meta.modified().ok()?.max(meta.accessed().ok()?);
@@ -63,7 +64,7 @@ fn trim(dir: &Path, budget: u64, grace: Duration) {
         if total <= budget / 4 * 3 || now.duration_since(used).unwrap_or_default() < grace {
             break;
         }
-        // A copy frame's facts first: a PNG without them is painted again.
+        // A copy frame's or mix's facts first: without them it is made again.
         let _ = std::fs::remove_file(path.with_extension("json"));
         if std::fs::remove_file(&path).is_ok() {
             total -= len;

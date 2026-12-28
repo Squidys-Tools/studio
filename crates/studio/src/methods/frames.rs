@@ -50,32 +50,32 @@ pub(crate) fn check_time(t: f64) -> Result<f64, Failure> {
 
 /// Everything that made a frame, hashed into its file name. Each part is length-prefixed,
 /// so no two different lists of parts hash the same bytes.
-struct Key(Vec<u8>);
+pub(super) struct Key(Vec<u8>);
 
 impl Key {
-    fn new(kind: &str) -> Key {
+    pub(super) fn new(kind: &str) -> Key {
         let mut key = Key(Vec::new());
         // A new build may paint differently.
         key.str(kind).str(api::COMMIT);
         key
     }
 
-    fn bytes(&mut self, b: &[u8]) -> &mut Key {
+    pub(super) fn bytes(&mut self, b: &[u8]) -> &mut Key {
         self.0.extend((b.len() as u64).to_le_bytes());
         self.0.extend(b);
         self
     }
 
-    fn str(&mut self, s: &str) -> &mut Key {
+    pub(super) fn str(&mut self, s: &str) -> &mut Key {
         self.bytes(s.as_bytes())
     }
 
-    fn num(&mut self, v: f64) -> &mut Key {
+    pub(super) fn num(&mut self, v: f64) -> &mut Key {
         self.bytes(&v.to_bits().to_le_bytes())
     }
 
     /// 128 bits as hex: two independently seeded hashes.
-    fn hex(&self) -> String {
+    pub(super) fn hex(&self) -> String {
         let hash = |seed: u64| {
             foldhash::quality::FixedState::with_seed(seed).hash_one(self.0.as_slice())
         };
@@ -84,7 +84,7 @@ impl Key {
 }
 
 /// Where frames go: `.scratch/api/` in the root.
-fn frames_dir(session: &Session) -> Result<PathBuf, Failure> {
+pub(super) fn frames_dir(session: &Session) -> Result<PathBuf, Failure> {
     let dir = session.root().join(".scratch").join("api");
     std::fs::create_dir_all(&dir).map_err(|e| Failure::new(format!("{}: {e}", dir.display())))?;
     Ok(dir)
@@ -92,7 +92,7 @@ fn frames_dir(session: &Session) -> Result<PathBuf, Failure> {
 
 /// Write `bytes` to `path` whole: to a partial file first, then renamed, so a reader never
 /// sees half a file.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+pub(super) fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     let mut partial = path.as_os_str().to_owned();
     partial.push(".partial");
     let partial = PathBuf::from(partial);
@@ -432,7 +432,7 @@ pub struct CopyFrame {
     pub reused: bool,
 }
 
-fn frame_text(reused: bool, path: &str) -> String {
+pub(super) fn frame_text(reused: bool, path: &str) -> String {
     format!("{} {path}\n", if reused { "reused" } else { "wrote" })
 }
 

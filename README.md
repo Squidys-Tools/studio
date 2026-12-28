@@ -11,7 +11,7 @@ It runs on Windows and Linux. There is no upstream remote project; this reposito
 - `crates/stage` — the Vulkan film renderer: 3D scene, lens, post passes.
 - `crates/studio` — the studio binary: copy rendering, playback, render/copy/sound CLI commands, the API method handlers.
 - `crates/api` — the command API transport: `studio serve` (named pipe or Unix socket, + stdio), `studio call`, JSON-RPC framing, jobs.
-- `ui/` — the UI, in Odin: open a film and scrub through it. A client of `studio serve`; see `docs/ui.md`.
+- `ui/` — the UI, in Odin: open a film, scrub through it and play it. A client of `studio serve`; see `docs/ui.md`.
 - `copies/` — HTML/CSS copies of app UI (currently the inkling copy). The demo pictures in
   `copies/inkling/assets/image-*` are plain gray placeholders: the originals were
   third-party images cached from the web by inkling's demo seed and are not licensed for
@@ -88,7 +88,7 @@ Everything below is merged on `main` and covered by tests; the full suite last p
 
 Not yet ported or started (see `docs/port-plan.md`):
 
-- The rest of the UI: it opens films, scrubs and shows what a frame is made of, but does not play them with sound or edit them. It has run on software Vulkan only, and on Windows only in CI and under Wine.
+- The rest of the UI: it opens films, scrubs, plays them with sound and shows what a frame is made of, but does not edit them. It has run on software Vulkan only, and on Windows only in CI and under Wine.
 - Shared Vulkan images between server and UI.
 - The manifest/source-hash frame cache from inkling's studio.
 
