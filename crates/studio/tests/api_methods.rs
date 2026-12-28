@@ -689,6 +689,14 @@ fn render_start_renders_as_the_cli_does_and_a_cancel_leaves_no_video() {
         "out": "short.mp4", "size": [64, 36], "to": 0.1, "software": true, "taps": 8}));
     assert_eq!(video["frames"].as_u64(), Some(frames), "{video}");
     assert!(std::fs::metadata(dir.join("short.mp4")).unwrap().len() > 0);
+    assert_eq!(video["reused"].as_u64(), Some(0), "{video}");
+    // Again, and the video comes from what the first one encoded under the root.
+    let again = json!({"film": "films/copy-play.film.json", "out": "again.mp4", "size": [64, 36],
+        "to": 0.1, "software": true, "taps": 8});
+    assert_eq!(ok(&s, "render.start", again.clone())["reused"].as_u64(), Some(frames));
+    let mut uncached = again;
+    uncached["cache"] = json!(false);
+    assert_eq!(ok(&s, "render.start", uncached)["reused"].as_u64(), Some(0));
 
     // Cancelled: ffmpeg is stopped and what it wrote is gone.
     let (status, end) = start_and_cancel(&s, "render.start", json!({"film": "films/inkling.film.json",
@@ -696,6 +704,11 @@ fn render_start_renders_as_the_cli_does_and_a_cancel_leaves_no_video() {
     assert_eq!(status, "cancelled");
     assert_eq!(end["kind"], "job.cancelled", "{end}");
     assert!(!dir.join("cancelled.mp4").exists());
+    // No segment it had only half encoded is left behind.
+    let half = std::fs::read_dir(dir.join(".scratch/render-cache")).unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("partial-"))
+        .count();
+    assert_eq!(half, 0);
     // Frames written to a directory go too.
     let (status, _) = start_and_cancel(&s, "render.start", json!({"film": "films/inkling.film.json",
         "out": "frames", "size": [64, 36], "software": true, "taps": 8}));

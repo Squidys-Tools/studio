@@ -116,10 +116,11 @@ impl Gpu {
             .map(|h| h.size)
             .sum();
         let adapter = format!(
-            "{} (vendor {:04x}, device {:04x}, {} MiB device memory)",
+            "{} (vendor {:04x}, device {:04x}, driver {:x}, {} MiB device memory)",
             props.device_name_as_c_str().unwrap_or(c"unknown").to_string_lossy(),
             props.vendor_id,
             props.device_id,
+            props.driver_version,
             local / (1024 * 1024),
         );
         let queue = unsafe { device.get_device_queue(family, 0) };

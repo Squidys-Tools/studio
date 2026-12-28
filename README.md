@@ -57,6 +57,8 @@ target/release/studio sound fixtures/film/inkling.film.json out.wav --stems stem
 target/release/film show fixtures/film/inkling.film.json
 ```
 
+A video render keeps what it encoded in `.scratch/render-cache/`, so rendering again only draws the seconds that changed (`docs/stage.md`, "Re-rendering"). `--cache <dir>` puts the cache elsewhere and `--no-cache` renders in one pass without it.
+
 Drive the API:
 
 ```sh
@@ -72,6 +74,7 @@ Everything below is merged on `main` and covered by tests; the full suite last p
 - Film core, film CLI, copy rendering with layers and anchors, copy playback with a scripted twin clock, animated elements, sub-pixel layout.
 - The Vulkan stage with depth of field, bloom, grade and titles. It replaced a D3D11 one and is held to the same reference images; it has not yet been checked on a hardware GPU.
 - Sound core that nulls against inkling's real browser engine at -78 dB on the full trailer print; ProRes `.mov` output verified end to end.
+- Re-rendering a video reuses every second of it that did not change: on software Vulkan the inkling trailer at 1080p took 174 s from nothing, 11 s unchanged and 34 s after an edit to one shot. Not yet measured on a hardware GPU.
 - The command API: pipe or socket + stdio transport, jobs with progress and cancel, `film.*`, `copy.frame`, `stage.frame`, `copy.sequence`, `render.start`, `sound.bounce`, `twin.score`. Frame caches invalidate when a copy's CSS, images or fonts change. Interactive `stage.frame` calls reuse a cached stage (about 4x faster on the software rasterizer, 10x on hardware). The pipe or socket is locked to the user who started the server.
 - Copy-vs-reference parity for the inkling trailer: the copy-fix wave brought the whole-video `twin score` mean from 2.41 to 2.32 (see the wave notes in `docs/work-log/` for what the score means and what was fixed).
 
@@ -79,7 +82,6 @@ Not yet ported or started (see `docs/port-plan.md`):
 
 - **The Odin UI does not exist yet.** The API is designed for it but no UI code has been written.
 - Shared Vulkan images between server and UI, live playback, Odin client codegen from `studio api schema`.
-- The manifest/source-hash frame cache from inkling's studio.
 
 Known gaps and follow-ups:
 
