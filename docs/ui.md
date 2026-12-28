@@ -12,6 +12,7 @@ Without a film it lists the project's. `README.md` says how to build it.
 ## Using it
 
 - **Scrub** by dragging anywhere on the timeline. Frames shown meanwhile are 960×540 with a rougher blur; when the playhead rests, the frame is rendered at the size it is shown.
+- **Play** with the space bar, with the film's sound. The picture follows the sound: where frames cannot be drawn in time, some are left out, and the top bar says how many a second are shown. They are 960×540, unless the machine can draw them at full size in time. Playing the same stretch again shows more of them, since it draws the ones it left out.
 - **Zoom** the timeline with Ctrl and the wheel, move along it with the wheel, and press F to see the whole film again.
 - **Edits show up by themselves.** Change the film's file or the copy's in an editor, or let an agent do it, and the window follows. A film that stops loading keeps its last good picture, with the error beside it.
 - The buttons right of the timecode show one **pass** of the frame: scene, depth, CoC, DoF or bloom.
@@ -19,6 +20,9 @@ Without a film it lists the project's. `README.md` says how to build it.
 
 | Key | |
 |---|---|
+| Space | play and pause |
+| L | start over at the end of the film |
+| M | mute |
 | ← → | a frame back or on; with Shift, a second |
 | ↑ ↓ | the previous or next shot |
 | Home, End | the ends of the film |
@@ -41,6 +45,8 @@ Without a film it lists the project's. `README.md` says how to build it.
 
 **Which frame to ask for** is one pure function, `next_frame` in `frames.odin`: a preview at once, the full frame when the playhead has rested 0.12 s (0.4 s with the mouse held down), and no previews at all where full frames take under 40 ms. The server says when a film changes, but not when a copy does, so the frame on show is asked for again every second. If the answer names another file, everything seen so far is out of date.
 
+**Playing** is in `playback.odin`. The sound is the film's mix from `sound.bounce`, asked for as soon as a film opens or changes, so playing starts at once; a film that changes while it plays goes on in the new mix. The sound card is the clock: `clock_follow` keeps the film's time to what it has played, and without a sound card the time runs on its own. `next_play_frame` chooses which frame to ask for, up to two seconds ahead of the playhead. Playback stops at a frame that does not render, and shows why. A copy edited while the film plays is noticed when it stops.
+
 **Frames seen** stay on the GPU, up to 512 MB, so going back over them is instant.
 
 **Drawing.** `gfx/` is a small Vulkan 1.3 renderer: rounded boxes, text from a glyph atlas, and images, all as instances of one quad and one pipeline. The window draws only when something happens. `ui.odin` has the few controls, in immediate mode. Colors, sizes and fonts are inkling's dark theme (`theme.odin`).
@@ -53,6 +59,7 @@ Without a film it lists the project's. `README.md` says how to build it.
 | `app.odin` | the app's state, and what to do with each answer |
 | `server.odin` | starting and connecting to `studio serve` |
 | `frames.odin` | asking for frames and keeping them |
+| `playback.odin` | the sound, the clock and which frames to play |
 | `views.odin`, `timeline.odin` | what is on screen |
 | `ui.odin`, `theme.odin` | the controls and their look |
 | `api/` | the API client: the pipe or socket, JSON-RPC, and `api.odin`, its types |
@@ -64,7 +71,7 @@ Without a film it lists the project's. `README.md` says how to build it.
 
 ## Later
 
-- Live playback with sound (docs/api.md, "Later").
-- Frames as shared Vulkan images instead of PNGs. This is the biggest saving left on a real GPU.
+- Frames as shared Vulkan images instead of PNGs.
+- Drawing several frames at once while playing: the copy, the stage and the PNG still wait for each other.
 - Editing: the camera, shots and cues, through `film.apply`.
 - Holding each screen to the React studio's with `studio twin diff`, as docs/port-plan.md plans.

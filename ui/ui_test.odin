@@ -143,6 +143,53 @@ which_frame_to_ask_for :: proc(t: ^testing.T) {
 }
 
 @(test)
+the_clock_follows_the_sound :: proc(t: ^testing.T) {
+	c := Clock{10, 100}
+	near(t, clock_time(c, 101.5), 11.5)
+	// A sound card that says it is a little behind, in steps, is caught up with smoothly:
+	// time never stands still or goes back.
+	last := clock_time(c, 100)
+	for i in 1 ..= 600 {
+		now := 100 + f64(i) / 60
+		heard := math.floor((10 + (now - 100) - 0.04) / 0.02) * 0.02
+		c = clock_follow(c, heard, now)
+		time := clock_time(c, now)
+		testing.expectf(t, time > last && time - last < 2.0 / 60, "%v after %v", time, last)
+		last = time
+	}
+	testing.expectf(t, abs(last - 19.95) < 0.015, "%v", last)
+	// Far off, it jumps.
+	near(t, clock_time(clock_follow(c, 3, 200), 200), 3)
+}
+
+@(test)
+which_frame_to_play_next :: proc(t: ^testing.T) {
+	have: [8]bool
+	// Before it starts, the one on show; after that, the next.
+	testing.expect_value(t, next_play_frame(have[:], 100, 0), 0)
+	testing.expect_value(t, next_play_frame(have[:], 100, 1), 1)
+	have[1] = true
+	testing.expect_value(t, next_play_frame(have[:], 100, 1), 2)
+
+	// Where three frames play while one renders, every third, and never one that would come
+	// too late. The rest once those are ready.
+	have = {}
+	testing.expect_value(t, next_play_frame(have[:], 99, 3), 3)
+	testing.expect_value(t, next_play_frame(have[:], 100, 3), 5)
+	have[5] = true
+	testing.expect_value(t, next_play_frame(have[:], 100, 3), 3)
+
+	for &h in have {
+		h = true
+	}
+	testing.expect_value(t, next_play_frame(have[:], 100, 1), -1)
+	// Too slow to have anything in time, and past the film's end.
+	have = {}
+	testing.expect_value(t, next_play_frame(have[:], 100, 20), 7)
+	testing.expect_value(t, next_play_frame(nil, 100, 1), -1)
+}
+
+@(test)
 fields_read_as_words :: proc(t: ^testing.T) {
 	testing.expect_value(t, field_label("focusDistance"), "Focus distance")
 	testing.expect_value(t, field_label("x"), "X")

@@ -102,6 +102,14 @@ link_start :: proc(pipe, studio, root: string) -> ^Link {
 	return link
 }
 
+// A path in an answer, which is relative to the root unless it is outside it.
+server_path :: proc(link: ^Link, path: string) -> string {
+	if os.is_absolute_path(path) {
+		return path
+	}
+	return strings.concatenate({link.root, "/", path}, context.temp_allocator)
+}
+
 // Hang up, and stop the server if the UI started it.
 link_stop :: proc(link: ^Link) {
 	sync.atomic_store(&link.quit, true)

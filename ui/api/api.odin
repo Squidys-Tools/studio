@@ -465,8 +465,9 @@ Shutdown :: struct {
 Bounce_Params :: struct {
 	// The film, relative to the root.
 	film: string `json:"film"`,
-	// The WAV to write, relative to the root.
-	out: string `json:"out"`,
+	// The WAV to write, relative to the root. Without one it goes under `.scratch/api`, and
+	// a film that has not changed is not mixed again.
+	out: Maybe(string) `json:"out,omitempty"`,
 	// A directory for each stem's WAV and the reverb return's, as `--stems`.
 	stems: Maybe(string) `json:"stems,omitempty"`,
 }
@@ -474,6 +475,10 @@ Bounce_Params :: struct {
 // What `studio sound` prints, with `text`: that line.
 Bounced :: struct {
 	text: string `json:"text"`,
+	// The WAV, relative to the root unless `out` was not.
+	path: string `json:"path"`,
+	// Whether the file was already there from the same request.
+	reused: bool `json:"reused"`,
 	// Seconds of sound.
 	duration: f64 `json:"duration"`,
 	// Integrated loudness in LUFS.

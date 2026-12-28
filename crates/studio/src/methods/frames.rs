@@ -49,7 +49,7 @@ pub(crate) fn check_time(t: f64) -> Result<f64, Failure> {
 }
 
 /// Where frames go: `.scratch/api/` in the root.
-fn frames_dir(session: &Session) -> Result<PathBuf, Failure> {
+pub(super) fn frames_dir(session: &Session) -> Result<PathBuf, Failure> {
     let dir = session.root().join(".scratch").join("api");
     std::fs::create_dir_all(&dir).map_err(|e| Failure::new(format!("{}: {e}", dir.display())))?;
     Ok(dir)
@@ -57,7 +57,7 @@ fn frames_dir(session: &Session) -> Result<PathBuf, Failure> {
 
 /// Write `bytes` to `path` whole: to a partial file first, then renamed, so a reader never
 /// sees half a file.
-fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+pub(super) fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
     let mut partial = path.as_os_str().to_owned();
     partial.push(".partial");
     let partial = PathBuf::from(partial);
@@ -397,7 +397,7 @@ pub struct CopyFrame {
     pub reused: bool,
 }
 
-fn frame_text(reused: bool, path: &str) -> String {
+pub(super) fn frame_text(reused: bool, path: &str) -> String {
     format!("{} {path}\n", if reused { "reused" } else { "wrote" })
 }
 

@@ -737,8 +737,28 @@ fn sound_bounce_mixes_what_the_cli_mixes() {
     let line = cli(dir, &["sound", "films/copy-play.film.json", "cli.wav"]);
     assert_eq!(done["text"], line);
     assert_eq!(std::fs::read(dir.join("api.wav")).unwrap(), std::fs::read(dir.join("cli.wav")).unwrap());
+    assert_eq!((&done["path"], &done["reused"]), (&json!("api.wav"), &json!(false)));
     assert!(dir.join("stems/reverb.wav").is_file());
     assert!(done["duration"].as_f64().unwrap() > 0.0);
+
+    // Without a place for it, it is mixed once and again only when the film changes.
+    let scratch = json!({"film": "films/copy-play.film.json"});
+    let first = ok(&s, "sound.bounce", scratch.clone());
+    let path = first["path"].as_str().unwrap();
+    assert!(path.starts_with(".scratch/api/sound-"), "{path}");
+    assert_eq!(first["reused"], false);
+    assert_eq!(first["text"], line);
+    assert_eq!(std::fs::read(dir.join(path)).unwrap(), std::fs::read(dir.join("cli.wav")).unwrap());
+    let again = ok(&s, "sound.bounce", scratch.clone());
+    assert_eq!(again["reused"], true);
+    assert_eq!((&again["path"], &again["text"]), (&first["path"], &first["text"]));
+    let film = dir.join("films/copy-play.film.json");
+    let edited = std::fs::read_to_string(&film).unwrap() + "\n";
+    std::fs::write(&film, edited).unwrap();
+    let changed = ok(&s, "sound.bounce", scratch);
+    assert_eq!(changed["reused"], false);
+    assert_ne!(changed["path"], first["path"]);
+
     let e = fails(&s, "sound.bounce", json!({"film": "films/nope.json", "out": "x.wav"}));
     assert_eq!(e.code, 1);
     assert!(e.message.starts_with("films/nope.json: "), "{e:?}");

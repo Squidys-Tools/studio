@@ -44,6 +44,7 @@ Ask :: enum {
 	Project,
 	Timeline,
 	Look,
+	Sound,
 }
 
 Menu :: enum {
@@ -91,6 +92,11 @@ App :: struct {
 	frame_error:    string, // why the target does not render
 	error_for:      Frame_Key,
 
+	player:         Player,
+	sound_stale:    bool,
+	mixing:         bool, // a `sound.bounce` job is out
+	silent:         bool, // never ask for sound
+
 	menu:           Menu,
 	menu_choice:    int, // the row the keys are on
 	inspector_at:   f32, // how far it is scrolled
@@ -111,7 +117,7 @@ app_init :: proc(app: ^App, options: Options) {
 app_reconnect :: proc(app: ^App) {
 	link_stop(app.link)
 	app.link = link_start(app.options.pipe, app.options.studio, app.options.root)
-	app.status, app.pending, app.busy = .Starting, {}, false
+	app.status, app.pending, app.busy, app.mixing = .Starting, {}, false, false
 }
 
 @(private = "file")
@@ -144,6 +150,8 @@ open_film :: proc(app: ^App, path: string) {
 	delete(old.copy)
 	delete(old.problem)
 	virtual.arena_destroy(&old.memory)
+	play_stop(app)
+	sound_unload(&app.player.sound)
 	app.frame, app.view, app.has_shown, app.look, app.look_for = 0, {}, false, {}, {}
 	content_changed(app)
 }
@@ -153,6 +161,7 @@ set_copy :: proc(app: ^App, path: string) {
 		delete(app.film.copy)
 		app.film.copy = strings.clone(path)
 		app.revision += 1
+		app.player.blocked = nil
 	}
 }
 
@@ -161,6 +170,8 @@ set_copy :: proc(app: ^App, path: string) {
 content_changed :: proc(app: ^App) {
 	app.revision += 1
 	app.timeline_stale = true
+	app.sound_stale = !app.silent
+	app.player.blocked = nil
 }
 
 go_to :: proc(app: ^App, frame: int) {
@@ -228,7 +239,12 @@ receive_line :: proc(app: ^App, line: []byte) {
 	}
 	if header.method == "event" {
 		event, _ := api.parse_event(line)
-		if event.kind == "film.changed" {
+		switch event.kind {
+		case "job.done", "job.failed", "job.cancelled":
+			// The only job this connection starts, one at a time. Its last event can come
+			// before the answer to the request.
+			receive_sound(app, event)
+		case "film.changed":
 			if film, _ := event.film.?; film == app.film.path {
 				content_changed(app)
 			}
@@ -250,6 +266,12 @@ receive_line :: proc(app: ^App, line: []byte) {
 			receive_timeline(app, line)
 		case .Look:
 			receive_look(app, line)
+		case .Sound:
+			_, error := api.parse_result(line, api.Job_Started, context.temp_allocator)
+			if error != "" {
+				app.mixing = false
+				play_sound_ready(app)
+			}
 		}
 		return
 	}
@@ -313,6 +335,20 @@ receive_timeline :: proc(app: ^App, line: []byte) {
 }
 
 @(private = "file")
+receive_sound :: proc(app: ^App, event: api.Event) {
+	app.mixing = false
+	if app.sound_stale {
+		return // the film changed since; the next mix is asked for already
+	}
+	result, _ := event.result.(json.Object)
+	if path, ok := result["path"].(json.String); ok {
+		sound_load(&app.player.sound, server_path(app.link, path))
+	}
+	// Without a mix the film plays silent.
+	play_sound_ready(app)
+}
+
+@(private = "file")
 receive_look :: proc(app: ^App, line: []byte) {
 	look, error := receive(line, &app.look_memory, api.Look_Result)
 	defer delete(error)
@@ -327,6 +363,15 @@ receive_look :: proc(app: ^App, line: []byte) {
 receive_frame :: proc(app: ^App, r: ^gfx.Renderer, done: Frame_Done) {
 	app.busy = false
 	if done.key.revision != app.revision {
+		return
+	}
+	playing := app.player.on && !app.held
+	if playing {
+		play_took(&app.player, now(app) - app.busy_since)
+	}
+	if done.error != "" && playing {
+		// It stops when it gets there.
+		app.player.blocked = min(done.key.index, app.player.blocked.? or_else done.key.index)
 		return
 	}
 	if done.error != "" {
@@ -353,7 +398,8 @@ receive_frame :: proc(app: ^App, r: ^gfx.Renderer, done: Frame_Done) {
 	// While scrubbing, a frame that is a little behind is better than none. A preview of a
 	// frame already sharp is not.
 	sharp := app.has_shown && app.shown.full && app.shown.revision == key.revision && app.shown.index == app.target.index
-	if key.pass == app.pass && !(sharp && app.shown.pass == key.pass && !key.full) {
+	// Playing, a frame waits for its turn.
+	if !playing && key.pass == app.pass && !(sharp && app.shown.pass == key.pass && !key.full) {
 		app.shown, app.has_shown = key, true
 	}
 	cache_drop_before(&app.cache, r, app.revision, app.shown)
@@ -389,7 +435,19 @@ app_ask :: proc(app: ^App) -> f64 {
 		ask(app, .Look, api.FILM_LOOK, api.Look_Params{film = film.path, t = json.Float(t)})
 	}
 
+	if app.sound_stale && !app.mixing && app.pending[.Sound] == 0 {
+		app.sound_stale, app.mixing = false, true
+		ask(app, .Sound, api.SOUND_BOUNCE, api.Bounce_Params{film = film.path})
+	}
+
 	at := now(app)
+	if app.player.on && !app.held {
+		key, wanted := play_frames(app)
+		if wanted {
+			ask_frame(app, key, at)
+		}
+		return -1
+	}
 	target := Frame_Key{app.revision, app.frame, app.pass, app.frame_size, true}
 	if target != app.target {
 		app.target, app.moved_at, app.asked_at = target, at, 0
@@ -421,12 +479,18 @@ app_ask :: proc(app: ^App) -> f64 {
 	if !now_ {
 		return wait
 	}
-	app.busy, app.busy_since = true, at
 	if key.full {
 		app.asked_at = at
 	}
-	worker_ask(app.link, {key, film.path, film.copy, t, app.options.software, full.path if have_full else ""})
+	ask_frame(app, key, at, full.path if have_full else "")
 	return -1
+}
+
+@(private = "file")
+ask_frame :: proc(app: ^App, key: Frame_Key, at: f64, have := "") {
+	app.busy, app.busy_since = true, at
+	t := f64(key.index) / app.film.fps
+	worker_ask(app.link, {key, app.film.path, app.film.copy, t, app.options.software, have})
 }
 
 // Whether the screen shows all it will for where the playhead is, for a screenshot.

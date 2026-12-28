@@ -165,6 +165,7 @@ run :: proc(args: Args) -> int {
 	app_init(&app, args.options)
 	defer link_stop(app.link)
 	defer cache_clear(&app.cache, r)
+	defer sound_unload(&app.player.sound)
 	ui := Ui {
 		r = r,
 	}
@@ -184,6 +185,7 @@ run :: proc(args: Args) -> int {
 				break // so a press and its release are never one frame's
 			}
 		}
+		playing := play_update(&app)
 		ui.dt = min(f32(time.duration_seconds(time.tick_lap_time(&last))), 0.1)
 		app_receive(&app, r)
 		if app.film.title != title {
@@ -194,9 +196,9 @@ run :: proc(args: Args) -> int {
 
 		density := SDL.GetWindowDisplayScale(window)
 		ui.scale = density if density > 0 else 1
-		wait = -1
+		wait = playing
 		if gfx.begin(r) {
-			wait = step(&ui, &app)
+			wait = soonest(step(&ui, &app), playing)
 			gfx.end(r, APP)
 			if r.stale {
 				wait = 0
@@ -206,6 +208,12 @@ run :: proc(args: Args) -> int {
 	}
 }
 
+// The sooner of two waits, either of which may be negative for no end.
+@(private = "file")
+soonest :: proc(a, b: f64) -> f64 {
+	return b if a < 0 else a if b < 0 else min(a, b)
+}
+
 // Draw a frame and ask the server for what it lacks. Returns how long the next can wait.
 @(private = "file")
 step :: proc(ui: ^Ui, app: ^App) -> (wait: f64) {
@@ -213,9 +221,6 @@ step :: proc(ui: ^Ui, app: ^App) -> (wait: f64) {
 	ui.animating = false
 	draw(ui, app)
 	wait = app_ask(app)
-	soonest :: proc(a, b: f64) -> f64 {
-		return b if a < 0 else min(a, b)
-	}
 	if app.busy {
 		// For the word that says so to appear.
 		if since := now(app) - app.busy_since; since <= 0.25 {
@@ -262,13 +267,13 @@ handle :: proc(ui: ^Ui, app: ^App, r: ^gfx.Renderer, window: ^SDL.Window, event:
 			open_film(app, film_path(string(event.drop.data), app.options.root))
 		}
 	case .KEY_DOWN:
-		return key(app, event.key.key, event.key.mod)
+		return key(app, event.key.key, event.key.mod, event.key.repeat)
 	}
 	return true
 }
 
 @(private = "file")
-key :: proc(app: ^App, k: SDL.Keycode, mod: SDL.Keymod) -> bool {
+key :: proc(app: ^App, k: SDL.Keycode, mod: SDL.Keymod, repeat: bool) -> bool {
 	command := mod & (SDL.KMOD_CTRL | SDL.KMOD_GUI) != {}
 	shift := mod & SDL.KMOD_SHIFT != {}
 	if command {
@@ -299,6 +304,14 @@ key :: proc(app: ^App, k: SDL.Keycode, mod: SDL.Keymod) -> bool {
 	}
 	second := int(math.round(app.film.fps))
 	switch k {
+	case SDL.K_SPACE:
+		if !repeat {
+			play_toggle(app)
+		}
+	case SDL.K_L:
+		app.player.loop = !app.player.loop
+	case SDL.K_M:
+		play_mute(app)
 	case SDL.K_LEFT:
 		go_to(app, app.frame - (second if shift else 1))
 	case SDL.K_RIGHT:
@@ -333,6 +346,7 @@ shoot :: proc(args: Args) -> int {
 	defer gfx.destroy(r)
 	app: App
 	app_init(&app, args.options)
+	app.silent = true
 	defer link_stop(app.link)
 	defer cache_clear(&app.cache, r)
 	ui := Ui {
