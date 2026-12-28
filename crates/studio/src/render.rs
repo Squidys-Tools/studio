@@ -745,7 +745,7 @@ fn render_film_inner<'t>(
         note(&format!("worked out the rain in {:.1}s", asked.elapsed().as_secs_f64()));
     }
 
-    let mut states = Frames {
+    let mut playback = Frames {
         film,
         params: &params,
         rainfall,
@@ -767,7 +767,7 @@ fn render_film_inner<'t>(
             out_path: args.out.to_string_lossy().into_owned(),
         };
         if let Some(dir) = &args.cache {
-            reused = encode_reusing(dir, &plan, args, &mut *stage, &mut twin, &mut states, (first, frames), on_frame)?;
+            reused = encode_reusing(dir, &plan, args, &mut *stage, &mut twin, &mut playback, (first, frames), on_frame)?;
             written = frames;
             if reused > 0 {
                 note(&format!("reused {reused} of {frames} frames from an earlier render"));
@@ -776,11 +776,11 @@ fn render_film_inner<'t>(
             let mut encoder = Encoder::spawn(ffmpeg_args(&plan), args.out.clone(), Stdio::piped())?;
             let mut stdin = encoder.child.stdin.take().ok_or("ffmpeg stdin")?;
             for index in 0..frames {
-                let inputs = states.inputs(&mut twin, first + index)?;
-                let pixels = states.draw(&mut *stage, inputs)?;
+                let inputs = playback.inputs(&mut twin, first + index)?;
+                let pixels = playback.draw(&mut *stage, inputs)?;
                 let write_start = Instant::now();
                 stdin.write_all(&pixels).map_err(|e| format!("write ffmpeg stdin: {e}"))?;
-                states.profile.write += write_start.elapsed();
+                playback.profile.write += write_start.elapsed();
                 written += 1;
                 if !on_frame(index + 1, frames) {
                     return Err(STOPPED.into());
@@ -789,7 +789,7 @@ fn render_film_inner<'t>(
             drop(stdin);
             let wait_start = Instant::now();
             encoder.finish()?;
-            states.profile.encode_wait += wait_start.elapsed();
+            playback.profile.encode_wait += wait_start.elapsed();
         }
         drop(scratch);
     } else {
@@ -797,12 +797,12 @@ fn render_film_inner<'t>(
         let mut frames_written = Scratch::default();
         if !single_png { std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?; }
         for index in 0..frames {
-            let inputs = states.inputs(&mut twin, first + index)?;
-            let pixels = states.draw(&mut *stage, inputs)?;
+            let inputs = playback.inputs(&mut twin, first + index)?;
+            let pixels = playback.draw(&mut *stage, inputs)?;
             let path = if single_png { args.out.clone() } else { args.out.join(format!("{index:05}.png")) };
             let write_start = Instant::now();
             write_png(&Raster { rgba: Arc::new(pixels), width, height, layout_ms: 0 }, &path);
-            states.profile.write += write_start.elapsed();
+            playback.profile.write += write_start.elapsed();
             frames_written.files.push(path);
             written += 1;
             if !on_frame(index + 1, frames) {
@@ -811,7 +811,7 @@ fn render_film_inner<'t>(
         }
         frames_written.keep = true;
     }
-    let profile = states.profile;
+    let profile = playback.profile;
     let seconds = start.elapsed().as_secs_f64();
     let profile = std::env::var_os("STUDIO_RENDER_PROFILE").is_some().then(|| {
         let copy = twin.copy_profile();
