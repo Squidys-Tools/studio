@@ -547,6 +547,9 @@ pub struct StageFrameParams {
     /// Film params to set, by name, as `--param name=value`.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
+    /// See-through round the window, as `--transparent`.
+    #[serde(default)]
+    pub transparent: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -601,6 +604,7 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
             }
         };
         key.str(p.pass.as_deref().unwrap_or("final")).num(taps as f64).num(f64::from(u8::from(p.software)));
+        key.num(f64::from(u8::from(p.transparent)));
         for (name, value) in &p.params {
             key.str(name).num(*value);
         }
@@ -636,6 +640,7 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
         software: p.software,
         pass,
         params: p.params.clone(),
+        transparent: p.transparent,
     };
     let stage_key = (width, height, taps, render::STAGE_MSAA, p.software);
     let stages = session.extra::<Stages>();

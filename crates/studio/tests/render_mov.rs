@@ -124,6 +124,7 @@ fn tiny_mov_is_prores_4444_with_bt709_sound() {
         software: true,
         pass: Pass::Final,
         params: Default::default(),
+        transparent: false,
     };
     let rendered =
         RenderHooks::quiet(|hooks| render_film(&film, &args, || Ok(Twin::None), hooks)).unwrap();
@@ -191,4 +192,89 @@ fn tiny_mov_is_prores_4444_with_bt709_sound() {
         .zip(&bounced)
         .fold(0.0f32, |worst, (a, b)| worst.max((a - b).abs()));
     assert!(worst < 1e-5, "differs from `studio sound` by {worst}");
+}
+
+#[test]
+fn a_transparent_mov_keeps_its_alpha() {
+    if !on_path("ffmpeg") || !on_path("ffprobe") {
+        eprintln!("skipping a_transparent_mov_keeps_its_alpha: ffmpeg and ffprobe must be on PATH");
+        return;
+    }
+    let t = temp();
+    let dir = t.0.as_path();
+    // The window small in the middle of the frame.
+    let film = Film::from_json(
+        r##"{
+        "id": "clear-mov",
+        "duration": 0.125,
+        "base": {
+            "camera.focalLength": 50,
+            "camera.distance": 4000,
+            "camera.elevation": 70,
+            "camera.azimuth": 0,
+            "camera.roll": 0,
+            "camera.target": [720, 450],
+            "dof.focusDistance": 4000,
+            "dof.blur": 0,
+            "light.centre": [720, 450],
+            "light.sigma": 900,
+            "light.edge": 0.8,
+            "light.peak": 1,
+            "grade.exposure": 1,
+            "grade.bloom": 0,
+            "grade.shoulder": 0.2,
+            "grade.vignette": 0,
+            "grade.grain": 0,
+            "grade.fade": 0,
+            "window.subpixel": 0,
+            "window.glassSheen": 0,
+            "window.lift": 40,
+            "twinTime": "t"
+        },
+        "shots": [{ "id": "still", "start": 0 }]
+    }"##,
+    )
+    .unwrap();
+    let mut args = RenderArgs {
+        film: dir.join("clear.film.json"),
+        out: dir.join("clear.mov"),
+        from: 0.0,
+        to: None,
+        at: None,
+        size: (160, 90),
+        twin: None,
+        audio: None,
+        silent: true,
+        taps: 8,
+        software: true,
+        pass: Pass::Final,
+        params: Default::default(),
+        transparent: true,
+    };
+    let render = |args: &RenderArgs| {
+        RenderHooks::quiet(|hooks| render_film(&film, args, || Ok(Twin::None), hooks))
+    };
+    assert_eq!(render(&args).unwrap().frames, 3);
+
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=profile,pix_fmt", "-of", "csv=p=0"])
+        .arg(&args.out)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "4444,yuva444p12le");
+    let decoded = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&args.out)
+        .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()
+        .unwrap();
+    assert!(decoded.status.success(), "ffmpeg: {}", String::from_utf8_lossy(&decoded.stderr));
+    let alpha = |x: usize, y: usize| decoded.stdout[(y * 160 + x) * 4 + 3];
+    assert_eq!((alpha(0, 0), alpha(159, 89), alpha(80, 45)), (0, 0, 255));
+
+    // H.264 has nowhere to put alpha, so it is refused rather than dropped.
+    args.out = dir.join("clear.mp4");
+    let error = render(&args).err().expect("a transparent .mp4");
+    assert!(error.contains(".mov"), "{error}");
+    assert!(!args.out.exists());
 }

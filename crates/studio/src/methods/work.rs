@@ -115,6 +115,9 @@ pub struct RenderParams {
     /// Film params to set, by name, as `--param name=value`.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
+    /// See-through round the window, as `--transparent`: `.mov` or PNGs only.
+    #[serde(default)]
+    pub transparent: bool,
 }
 
 /// What `studio render` prints, with `text`: that line.
@@ -152,6 +155,7 @@ fn render_start(job: &JobCtx, p: RenderParams) -> Result<Rendered, Failure> {
         software: p.software,
         pass: parse_pass(p.pass.as_deref())?,
         params: p.params.clone(),
+        transparent: p.transparent,
     };
     // A fresh player, as `studio render` loads one: a render plays every frame in order,
     // and holding a cached player that long would keep `copy.frame` waiting.

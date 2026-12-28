@@ -71,6 +71,9 @@ pub struct StageState {
     pub glass_sheen: f64,
     pub lift: f64,
     pub frame: u64,
+    /// Leave everything round the window see-through: no ground, and the final pass in
+    /// straight alpha. Only the final pass can.
+    pub transparent: bool,
 }
 
 impl From<&film::Frame> for StageState {
@@ -101,6 +104,7 @@ impl From<&film::Frame> for StageState {
             glass_sheen: get("window.glassSheen"),
             lift: get("window.lift"),
             frame: frame.frame,
+            transparent: false,
         }
     }
 }
@@ -139,8 +143,9 @@ const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
 /// How many raised elements one frame can hold.
 pub const MAX_LIFTS: usize = 8;
 /// More than the draws of one frame, each with a descriptor set and up to two uniform slots:
-/// three for each raised element over the others.
-const DRAWS: u32 = 17 + 3 * MAX_LIFTS as u32;
+/// three for each raised element over the others, and one more for each in a transparent
+/// frame's matte.
+const DRAWS: u32 = 29 + 4 * MAX_LIFTS as u32;
 /// The largest uniform block is the scene's 44 floats.
 const UNIFORM_BYTES: usize = 44 * size_of::<f32>();
 
@@ -168,6 +173,24 @@ struct Targets {
     final_u8: Image,
 }
 
+/// Where a transparent frame's coverage is drawn, in alpha: made for the first one.
+struct Matte {
+    /// Resolved into `image`; none when the scene has one sample.
+    msaa: Option<Image>,
+    image: Image,
+}
+
+/// What the scene draws.
+#[derive(Clone, Copy, PartialEq)]
+enum Layer {
+    /// The whole frame's light, and the lens distance.
+    Scene,
+    /// The same without the ground's light, which leaves only its distance for the lens.
+    Window,
+    /// How much of each pixel `Window` covers.
+    Matte,
+}
+
 struct Mesh {
     vertices: Buffer,
     indices: Buffer,
@@ -190,6 +213,14 @@ struct Shaders {
     bloom_up: vk::Pipeline,
     final_grade: vk::Pipeline,
     copy: vk::Pipeline,
+    ground_distance: vk::Pipeline,
+    matte_ground: vk::Pipeline,
+    matte_edge: vk::Pipeline,
+    matte_window: vk::Pipeline,
+    matte_lift: vk::Pipeline,
+    matte_rain: vk::Pipeline,
+    dof_matte: vk::Pipeline,
+    final_matte: vk::Pipeline,
 }
 
 /// Uniform blocks for one frame, handed out front to back.
@@ -216,6 +247,8 @@ pub struct Stage {
     width: u32,
     height: u32,
     targets: Targets,
+    matte: Option<Matte>,
+    samples: vk::SampleCountFlags,
     surface: Mesh,
     window: Mesh,
     window_geometry: WindowGeometry,
@@ -288,6 +321,8 @@ impl Stage {
             width,
             height,
             targets: create_targets(&gpu, width, height, samples)?,
+            matte: None,
+            samples,
             surface: create_mesh(&gpu, &surface_vertices, &surface_indices)?,
             window: create_mesh(&gpu, &window_geometry.vertices, &window_geometry.indices)?,
             window_geometry,
@@ -450,6 +485,14 @@ impl Stage {
     }
 
     pub fn render_pass(&mut self, state: &StageState, pass: Pass) -> Result<Vec<u8>, StageError> {
+        if state.transparent {
+            if pass != Pass::Final {
+                return err("only the final pass can be transparent");
+            }
+            if self.matte.is_none() {
+                self.matte = Some(create_matte(&self.gpu, self.width, self.height, self.samples)?);
+            }
+        }
         self.pipelines.reset_sets()?;
         self.uniforms.next = 0;
         let gpu = self.gpu.clone();
@@ -463,7 +506,14 @@ impl Stage {
 
     /// The whole frame, ending with the pass's pixels in the readback buffer.
     fn record(&mut self, commands: vk::CommandBuffer, state: &StageState, pass: Pass) -> Result<(), StageError> {
-        self.record_scene(commands, state)?;
+        if state.transparent {
+            self.record_scene(commands, state, Layer::Matte)?;
+            self.record_scene(commands, state, Layer::Window)?;
+        } else {
+            self.record_scene(commands, state, Layer::Scene)?;
+        }
+        // Made before a transparent frame is recorded.
+        let matte = self.matte.as_ref().filter(|_| state.transparent).map(|m| &m.image);
 
         let mut post = Post {
             gpu: &self.gpu,
@@ -491,7 +541,10 @@ impl Stage {
                 post.run(shaders.coc, &t.coc, &[&t.scene], &lens)?;
                 post.run(shaders.coc_viz, &t.coc_viz, &[&t.coc], &[])?;
             }
-            Pass::Dof | Pass::Bloom | Pass::Final => post.run(shaders.dof, &t.dof, &[&t.scene], &lens)?,
+            Pass::Dof | Pass::Bloom | Pass::Final => match matte {
+                Some(matte) => post.run(shaders.dof_matte, &t.dof, &[&t.scene, matte], &lens)?,
+                None => post.run(shaders.dof, &t.dof, &[&t.scene], &lens)?,
+            },
         }
         if matches!(pass, Pass::Bloom | Pass::Final) {
             let [x, y] = texel(&t.dof);
@@ -521,7 +574,8 @@ impl Stage {
                 state.fade as f32,
                 state.frame as f32,
             ];
-            post.run(shaders.final_grade, &t.final_u8, &[&t.dof, &t.bloom_out, &self.titles], &grade)?;
+            let shader = if state.transparent { shaders.final_matte } else { shaders.final_grade };
+            post.run(shader, &t.final_u8, &[&t.dof, &t.bloom_out, &self.titles], &grade)?;
         } else {
             post.run(shaders.copy, &t.final_u8, &[shown], &[])?;
         }
@@ -544,12 +598,20 @@ impl Stage {
         Ok(())
     }
 
-    /// Surface, window rim and window cap into the scene target.
-    fn record_scene(&mut self, commands: vk::CommandBuffer, state: &StageState) -> Result<(), StageError> {
+    /// Surface, window rim and window cap, then what is raised off the window and the
+    /// rain, into `layer`'s target.
+    fn record_scene(&mut self, commands: vk::CommandBuffer, state: &StageState, layer: Layer) -> Result<(), StageError> {
         use vk::ImageLayout as L;
         let device = &self.gpu.device;
         let t = &self.targets;
-        let drawn = t.scene_msaa.as_ref().unwrap_or(&t.scene);
+        let (msaa, target, background) = match layer {
+            Layer::Scene | Layer::Window => (t.scene_msaa.as_ref(), &t.scene, [0.0, 0.0, 0.0, FAR_DISTANCE_PT]),
+            Layer::Matte => {
+                let matte = self.matte.as_ref().expect("made before a transparent frame");
+                (matte.msaa.as_ref(), &matte.image, [0.0; 4])
+            }
+        };
+        let drawn = msaa.unwrap_or(target);
         self.gpu.transition(commands, drawn, 0..1, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
         self.gpu.transition(commands, &t.depth, 0..1, L::UNDEFINED, L::DEPTH_ATTACHMENT_OPTIMAL);
         let mut color = vk::RenderingAttachmentInfo::default()
@@ -557,13 +619,13 @@ impl Stage {
             .image_layout(L::COLOR_ATTACHMENT_OPTIMAL)
             .load_op(vk::AttachmentLoadOp::CLEAR)
             .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, FAR_DISTANCE_PT] } });
-        if t.scene_msaa.is_some() {
-            self.gpu.transition(commands, &t.scene, 0..1, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
+            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: background } });
+        if msaa.is_some() {
+            self.gpu.transition(commands, target, 0..1, L::UNDEFINED, L::COLOR_ATTACHMENT_OPTIMAL);
             color = color
                 .store_op(vk::AttachmentStoreOp::DONT_CARE)
                 .resolve_mode(vk::ResolveModeFlags::AVERAGE)
-                .resolve_image_view(t.scene.view)
+                .resolve_image_view(target.view)
                 .resolve_image_layout(L::COLOR_ATTACHMENT_OPTIMAL);
         }
         let colors = [color];
@@ -581,10 +643,19 @@ impl Stage {
         let twin = self.twin.as_ref().unwrap_or(&self.placeholder);
         let [cap, rim] = self.window_geometry.groups;
         let whole = GeometryGroup { start: 0, count: (self.surface.indices.size / size_of::<u32>()) as u32, material_index: 0 };
+        let s = &self.shaders;
+        // The matte keeps only alpha. The window's shaders put the lens distance there,
+        // which clamps to 1 in the matte's bytes; a raised element and a drop put their
+        // opacity there.
+        let (ground, rim_shader, cap_shader, lift_shader, rain_shader) = match layer {
+            Layer::Scene => (s.surface, s.edge, s.window, s.lift, s.rain),
+            Layer::Window => (s.ground_distance, s.edge, s.window, s.lift, s.rain),
+            Layer::Matte => (s.matte_ground, s.matte_edge, s.matte_window, s.matte_lift, s.matte_rain),
+        };
         let draws = [
-            (self.shaders.surface, &self.surface, whole, surface),
-            (self.shaders.edge, &self.window, rim, edge),
-            (self.shaders.window, &self.window, cap, window),
+            (ground, &self.surface, whole, surface),
+            (rim_shader, &self.window, rim, edge),
+            (cap_shader, &self.window, cap, window),
         ];
         begin(&self.gpu, commands, (self.width, self.height), &colors, Some(&depth));
         for (pipeline, mesh, group, object) in draws {
@@ -599,14 +670,17 @@ impl Stage {
                 device.cmd_draw_indexed(commands, group.count, 1, group.start, 0, 0);
             }
         }
-        // Every shadow falls on the window before any element is drawn over it.
-        let shadows = self.lifts.iter().map(|(lift, _)| {
+        // Every shadow falls on the window before any element is drawn over it. A shadow
+        // only darkens, and an element's distance covers nothing, so the matte has neither.
+        let lit = layer != Layer::Matte;
+        let shadows = self.lifts.iter().filter(|_| lit).map(|(lift, _)| {
             (self.shaders.shadow, self.placeholder.view, shadow_constants(lift, state.lift))
         });
         let raised = self.lifts.iter().flat_map(|(lift, image)| {
-            [(self.shaders.lift, false), (self.shaders.lift_distance, true)].map(|(pipeline, distance)| {
-                (pipeline, image.view, lift_constants(lift, state, distance))
-            })
+            [(lift_shader, false), (self.shaders.lift_distance, true)]
+                .into_iter()
+                .filter(move |&(_, distance)| lit || !distance)
+                .map(|(pipeline, distance)| (pipeline, image.view, lift_constants(lift, state, distance)))
         });
         for (pipeline, view, object) in shadows.chain(raised) {
             let object = self.uniforms.push(&object);
@@ -634,7 +708,7 @@ impl Stage {
             let object = self.uniforms.push(&[0.0; 24]);
             let set = self.pipelines.set(&[scene, object], &[self.placeholder.view], self.linear_sampler)?;
             unsafe {
-                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, self.shaders.rain);
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, rain_shader);
                 device.cmd_bind_descriptor_sets(commands, vk::PipelineBindPoint::GRAPHICS, self.pipelines.layout, 0, &[set], &[]);
                 device.cmd_bind_vertex_buffers(commands, 0, &[self.drops.vertices.buffer], &[0]);
                 device.cmd_bind_index_buffer(commands, self.drops.indices.buffer, 0, vk::IndexType::UINT32);
@@ -642,7 +716,7 @@ impl Stage {
             }
         }
         unsafe { device.cmd_end_rendering(commands) };
-        self.gpu.transition(commands, &t.scene, 0..1, L::COLOR_ATTACHMENT_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
+        self.gpu.transition(commands, target, 0..1, L::COLOR_ATTACHMENT_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
         Ok(())
     }
 }
@@ -805,9 +879,18 @@ fn create_shaders(pipelines: &mut Pipelines, taps: usize, samples: vk::SampleCou
     let shadow = scene("shadow", spv!("shadow.frag"), Blend::Shade)?;
     let lift = scene("lift", spv!("lift.frag"), Blend::Over)?;
     let lift_distance = scene("lift distance", spv!("lift.frag"), Blend::Distance)?;
+    let ground_distance = scene("ground distance", spv!("surface.frag"), Blend::Distance)?;
     let rain = pipelines.pipeline(&PipelineSpec {
         label: "rain", vertex: spv!("rain.vert"), fragment: spv!("rain.frag"), target: HALF, scene: Some((DEPTH, samples)), constant: None, blend: Blend::Over,
     })?;
+    let mut matte = |label, vertex: &[u8], fragment: &[u8], blend| {
+        pipelines.pipeline(&PipelineSpec { label, vertex, fragment, target: BYTES, scene: Some((DEPTH, samples)), constant: None, blend })
+    };
+    let matte_ground = matte("matte ground", spv!("scene.vert"), spv!("surface.frag"), Blend::Hide)?;
+    let matte_edge = matte("matte edge", spv!("scene.vert"), spv!("edge.frag"), Blend::Replace)?;
+    let matte_window = matte("matte window", spv!("scene.vert"), spv!("window.frag"), Blend::Replace)?;
+    let matte_lift = matte("matte lift", spv!("scene.vert"), spv!("lift.frag"), Blend::Cover)?;
+    let matte_rain = matte("matte rain", spv!("rain.vert"), spv!("rain.frag"), Blend::Cover)?;
     let mut post = |label, fragment: &[u8], target, constant| {
         pipelines.pipeline(&PipelineSpec { label, vertex: spv!("post.vert"), fragment, target, scene: None, constant, blend: Blend::Replace })
     };
@@ -828,6 +911,14 @@ fn create_shaders(pipelines: &mut Pipelines, taps: usize, samples: vk::SampleCou
         bloom_up: post("bloom up", spv!("bloom_up.frag"), HALF, None)?,
         final_grade: post("final", spv!("final.frag"), BYTES, None)?,
         copy: post("copy", spv!("copy.frag"), BYTES, None)?,
+        ground_distance,
+        matte_ground,
+        matte_edge,
+        matte_window,
+        matte_lift,
+        matte_rain,
+        dof_matte: post("depth of field with matte", spv!("dof_matte.frag"), HALF, Some(taps as u32))?,
+        final_matte: post("final with matte", spv!("final_matte.frag"), BYTES, None)?,
     })
 }
 
@@ -843,6 +934,16 @@ fn create_drops(gpu: &Arc<Gpu>) -> Result<Mesh, StageError> {
     Ok(Mesh {
         vertices: Buffer::new(gpu, MAX_RAIN * 4 * size_of::<Vertex>(), vk::BufferUsageFlags::VERTEX_BUFFER)?,
         indices: Buffer::with_data(gpu, &indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
+    })
+}
+
+fn create_matte(gpu: &Arc<Gpu>, width: u32, height: u32, samples: vk::SampleCountFlags) -> Result<Matte, StageError> {
+    use vk::ImageUsageFlags as Usage;
+    let one = vk::SampleCountFlags::TYPE_1;
+    let size = (width, height);
+    Ok(Matte {
+        msaa: (samples != one).then(|| Image::new(gpu, size, 1, BYTES, samples, Usage::COLOR_ATTACHMENT)).transpose()?,
+        image: Image::new(gpu, size, 1, BYTES, one, Usage::COLOR_ATTACHMENT | Usage::SAMPLED)?,
     })
 }
 

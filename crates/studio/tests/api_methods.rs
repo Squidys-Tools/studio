@@ -413,6 +413,13 @@ fn stage_frame_is_the_render_frame_and_is_reused() {
     let again = ok(&s, "stage.frame", params);
     assert_eq!((&again["reused"], &again["path"]), (&json!(true), &first["path"]));
 
+    // A transparent frame is its own file, never the opaque one.
+    let clear = ok(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1.5,
+        "size": [160, 90], "twin": "copies/play.html", "software": true, "taps": 8,
+        "transparent": true}));
+    assert_eq!(clear["reused"], false, "{clear}");
+    assert_ne!(clear["path"], first["path"]);
+
     // One pass of it.
     let depth = ok(&s, "stage.frame", json!({"film": "films/copy-play.film.json", "t": 1.5,
         "size": [160, 90], "pass": "depth", "software": true, "taps": 8}));

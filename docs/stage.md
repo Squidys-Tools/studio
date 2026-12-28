@@ -12,4 +12,14 @@ World space is Y-up. Twin point `(x, y)` maps to `(x - 720, lift, y - 450)`, and
 
 `studio render <film.json> <out>` renders one PNG with `--at`, numbered PNGs to a directory, or streams RGBA to ffmpeg for `.mp4` (H.264 CRF 14) and `.mov` (ProRes 4444), with BT.709 conversion and bitstream tags. Video carries the film's own mix from `crates/sound` (see `sound.md`), mixed only for the rendered span and with the same sound params as `studio sound`, unless `--audio <wav>` supplies one or `--silent` drops it. Each new stage logs its graphics adapter (name, PCI ids, dedicated memory) to stderr. `--twin` accepts a still 2880×1800 PNG, or a copy HTML file that `CopyPlayer` plays at each frame's film time (see `copy-format.md`). The copy's anchors feed the film's `@name` reads, and a new twin texture is uploaded only when the player repainted. A repaint whose recorded paint commands equal the last rasterized ones (film-time vars still changing after the CSS they drive has settled) reuses that raster, so it neither rasterizes nor uploads. Without `--twin` the window shows dead glass. Titles are HTML rendered through the copy renderer at output size, only when they change; DM Sans and DM Mono (`fixtures/fonts/`) are built into the binary.
 
+## Transparent renders
+
+`--transparent` (`"transparent": true` for `render.start` and `stage.frame`) leaves everything round the window see-through, so a clip can sit over other footage. It is off unless asked for, and writes a `.mov` (ProRes 4444 with alpha) or PNGs, in straight alpha; `.mp4` is refused, since H.264 has no alpha.
+
+- The ground is not drawn, and neither is the window's contact shadow on it. Its lens distance still is, so depth of field blurs the window's edges as in an opaque frame.
+- A second scene pass draws the coverage (window, raised elements, rain) into a matte, which `dof_matte.frag` blurs with the same taps as the colour.
+- `final_matte.frag` grades the window as in an opaque frame. Bloom that spills past it keeps the alpha it needs to look the same over black.
+- A film's fade goes to nothing instead of to black. Titles stay, over transparency.
+- Only the final pass can be transparent.
+
 Golden tests live in `crates/stage/tests/golden.rs` with references in `fixtures/stage/`. Set `STUDIO_UPDATE_STAGE_GOLDENS=1` and run `cargo test --release -p stage --test golden` to regenerate them. They were rendered by the D3D11 stage this one replaced, on WARP, so they also hold the port to it.

@@ -426,6 +426,11 @@ pub enum Blend {
     Distance,
     /// Darken the colour by the output's alpha, ignoring depth.
     Shade,
+    /// Premultiplied, over what is there in all four channels, keeping its depth. Builds
+    /// the matte of a transparent render.
+    Cover,
+    /// Write depth alone, to hide what is behind from the matte.
+    Hide,
 }
 
 /// The descriptor layout every shader shares, its pool, the samplers and the pipelines.
@@ -543,9 +548,9 @@ impl Pipelines {
         let in_scene = spec.scene.is_some();
         let depth = vk::PipelineDepthStencilStateCreateInfo::default()
             .depth_test_enable(in_scene && spec.blend != Blend::Shade)
-            .depth_write_enable(in_scene && matches!(spec.blend, Blend::Replace | Blend::Distance))
+            .depth_write_enable(in_scene && matches!(spec.blend, Blend::Replace | Blend::Distance | Blend::Hide))
             .depth_compare_op(match spec.blend {
-                Blend::Replace => vk::CompareOp::LESS,
+                Blend::Replace | Blend::Hide => vk::CompareOp::LESS,
                 // Raised elements at one height overlap; the later one wins.
                 _ => vk::CompareOp::LESS_OR_EQUAL,
             });
@@ -554,6 +559,16 @@ impl Pipelines {
         let blends = [match spec.blend {
             Blend::Replace => attachment.color_write_mask(vk::ColorComponentFlags::RGBA),
             Blend::Distance => attachment.color_write_mask(vk::ColorComponentFlags::A),
+            Blend::Hide => attachment.color_write_mask(vk::ColorComponentFlags::empty()),
+            Blend::Cover => attachment
+                .color_write_mask(vk::ColorComponentFlags::RGBA)
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+                .alpha_blend_op(vk::BlendOp::ADD),
             Blend::Over | Blend::Shade => attachment
                 .color_write_mask(rgb)
                 .blend_enable(true)

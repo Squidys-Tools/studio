@@ -7,6 +7,7 @@ fn plan(wav: Option<&str>, prores: bool) -> EncodePlan {
         from: 2.0,
         seconds: 4.0,
         prores,
+        alpha: false,
         wav_path: wav.map(str::to_string),
         out_path: if prores { "out.mov" } else { "out.mp4" }.into(),
     }
@@ -44,4 +45,11 @@ fn frame_ranges_are_half_open_and_clamped() {
     assert_eq!(frame_range(0.99, None, 1.0).unwrap_err(), "nothing to render: the range is outside or empty within the film");
     assert!(frame_range(-0.1, None, 1.0).is_err());
     assert!(frame_range(2.0, Some(1.0), 10.0).is_err());
+}
+
+#[test]
+fn ffmpeg_transparent_keeps_alpha() {
+    let mut plan = plan(None, true);
+    plan.alpha = true;
+    assert!(ffmpeg_args(&plan).join(" ").contains("-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le"));
 }
