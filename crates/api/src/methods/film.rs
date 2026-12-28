@@ -94,6 +94,10 @@ pub struct CueTime {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct TimelineResult {
     pub text: String,
+    /// The film's length in seconds.
+    pub duration: f64,
+    /// Frames per second: frame `i` shows time `i / fps`.
+    pub fps: f64,
     pub shots: Vec<ShotSpan>,
     pub actions: Vec<ActionSpan>,
     /// The film's own cues; the `keys` cues typing adds are in `text`.
@@ -304,8 +308,11 @@ pub fn add(r: &mut Registry) {
         |cx: &Ctx, p: FilmParams| {
             let (_, loaded) = cx.session.film(&p.film)?;
             let t = cli::timeline_of(&loaded)?;
+            let film = cli::need(&loaded.film)?;
             Ok::<_, Failure>(TimelineResult {
                 text: t.text,
+                duration: film.duration,
+                fps: film::FPS,
                 shots: t
                     .shots
                     .into_iter()

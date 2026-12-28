@@ -3,3 +3,4 @@
 
 pub mod core;
 pub mod film;
+pub mod project;

@@ -5,6 +5,7 @@
 pub mod call;
 pub mod jobs;
 pub mod methods;
+pub mod odin;
 pub mod registry;
 pub mod rpc;
 pub mod serve;
@@ -24,11 +25,13 @@ pub const VERSION: u32 = 1;
 /// The commit studio was built from, as `api.version` reports it.
 pub const COMMIT: &str = env!("STUDIO_COMMIT");
 
-/// The methods this crate provides: `api.*`, `server.shutdown`, `jobs.*` and `film.*`.
+/// The methods this crate provides: `api.*`, `server.shutdown`, `jobs.*`, `film.*` and
+/// `project.list`.
 pub fn standard() -> Registry {
     let mut r = Registry::new();
     methods::core::add(&mut r);
     methods::film::add(&mut r);
+    methods::project::add(&mut r);
     r
 }
 
@@ -36,7 +39,7 @@ const USAGE: &str = "\
 usage:
   studio serve [--pipe <name>] [--stdio] [--root <dir>]
   studio call <method> [<params> | @file.json | -] [--root <dir>] [--text]
-  studio api methods | schema";
+  studio api methods | schema | odin";
 
 /// Pull `--root <dir>` out of the args; the current directory by default.
 fn take_root(args: &mut Vec<String>) -> Result<PathBuf, String> {
@@ -156,7 +159,11 @@ pub fn run(cmd: &str, args: &[String], registry: Registry) -> i32 {
                 );
                 0
             }
-            _ => usage("api: methods or schema"),
+            [what] if what == "odin" => {
+                print!("{}", odin::client_types(&registry.schema()));
+                0
+            }
+            _ => usage("api: methods, schema or odin"),
         },
         other => usage(&format!("no command `{other}`")),
     }
