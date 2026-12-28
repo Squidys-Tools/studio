@@ -22,6 +22,7 @@ fn it_lists_films_and_copies_and_pairs_them_by_name() {
     write("copies/inkling/part.html", "<p>not a copy of its own</p>");
     write("copies/animated.html", "<p>animated</p>");
     write("films/broken.film.json", "{");
+    std::fs::copy(common::fixture(FILMS[0]), root.join("films/inkling-rain.film.json")).unwrap();
     write("page.html", "<p>not a copy</p>");
     for hidden in [".scratch", "node_modules/a", "target"] {
         write(&format!("{hidden}/x.film.json"), "{}");
@@ -31,7 +32,7 @@ fn it_lists_films_and_copies_and_pairs_them_by_name() {
     let list = Client::new(&s).ok("project.list", json!({}));
 
     let mut films: Vec<String> = FILMS.iter().map(|f| format!("films/{f}")).collect();
-    films.push("films/broken.film.json".into());
+    films.extend(["films/broken.film.json".into(), "films/inkling-rain.film.json".into()]);
     films.sort();
     assert_eq!(names(&list["films"], "path"), films);
     assert_eq!(
@@ -45,6 +46,7 @@ fn it_lists_films_and_copies_and_pairs_them_by_name() {
         list["films"].as_array().unwrap().iter().find(|f| f["path"] == path.as_str()).unwrap()
     };
     assert_eq!(film("inkling")["copy"], "copies/inkling/index.html");
+    assert_eq!(film("inkling-rain")["copy"], "copies/inkling/index.html");
     assert_eq!(film("animated")["copy"], "copies/animated.html");
     assert!(film("copy-play").get("copy").is_none());
     assert!(film("inkling")["duration"].as_f64().unwrap() > 1.0);

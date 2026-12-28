@@ -22,8 +22,8 @@ pub struct FilmItem {
     pub title: String,
     /// Seconds; 0 when the film does not load.
     pub duration: f64,
-    /// The copy named as the film is (`inkling.film.json`, `copies/inkling/index.html`), to
-    /// give `stage.frame` and `render.start` as `twin`.
+    /// The copy the film is named after, to give `stage.frame` and `render.start` as `twin`:
+    /// `copies/inkling/index.html` for `inkling.film.json` and `inkling-rain.film.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<String>,
     /// Why the film does not load.
@@ -85,6 +85,17 @@ fn walk(dir: &Path, depth: usize, found: &mut dyn FnMut(PathBuf)) {
     }
 }
 
+/// The copy a film called `stem` is named after: its whole name or, for a variant, the
+/// longest part of it before a `-`.
+fn copy_for(stem: &str, copies: &[CopyItem]) -> Option<String> {
+    let names = |c: &&CopyItem| {
+        stem.strip_prefix(c.name.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('-'))
+    };
+    // Of two copies with one name, the first by path.
+    let best = copies.iter().rev().filter(names).max_by_key(|c| c.name.len())?;
+    Some(best.path.clone())
+}
+
 fn list(cx: &Ctx, _: NoParams) -> Result<ProjectList, Failure> {
     let session = cx.session;
     let (mut films, mut copies) = (Vec::new(), Vec::new());
@@ -103,7 +114,7 @@ fn list(cx: &Ctx, _: NoParams) -> Result<ProjectList, Failure> {
         .into_iter()
         .map(|path| {
             let stem = path.rsplit('/').next().unwrap_or(&path).trim_end_matches(FILM).to_string();
-            let copy = copies.iter().find(|c| c.name == stem).map(|c| c.path.clone());
+            let copy = copy_for(&stem, &copies);
             let loaded = session.film(&path).map_err(|f| f.message).and_then(|(_, l)| {
                 film::cli::need(&l.film)
                     .map(|f| (f.title.clone(), f.duration))

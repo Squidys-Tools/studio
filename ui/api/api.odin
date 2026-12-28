@@ -399,8 +399,8 @@ Film_Item :: struct {
 	title: string `json:"title"`,
 	// Seconds; 0 when the film does not load.
 	duration: f64 `json:"duration"`,
-	// The copy named as the film is (`inkling.film.json`, `copies/inkling/index.html`), to
-	// give `stage.frame` and `render.start` as `twin`.
+	// The copy the film is named after, to give `stage.frame` and `render.start` as `twin`:
+	// `copies/inkling/index.html` for `inkling.film.json` and `inkling-rain.film.json`.
 	copy: Maybe(string) `json:"copy,omitempty"`,
 	// Why the film does not load.
 	problem: Maybe(string) `json:"problem,omitempty"`,

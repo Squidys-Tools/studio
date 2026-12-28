@@ -3,6 +3,7 @@
 //! `render.start` and `sound.bounce` (work.rs), and `twin.score` here.
 
 pub mod frames;
+mod scratch;
 pub mod work;
 
 use crate::twin;

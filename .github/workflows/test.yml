@@ -13,6 +13,11 @@ concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # For the UI (README.md).
+  ODIN_VERSION: dev-2026-12
+  SDL_VERSION: 3.4.20
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -51,6 +56,27 @@ jobs:
         env:
           VK_LOADER_DEBUG: error
 
+      - name: Install Odin
+        run: |
+          $zip = "$env:RUNNER_TEMP\odin.zip"
+          Invoke-WebRequest "https://github.com/odin-lang/Odin/releases/download/$env:ODIN_VERSION/odin-windows-amd64-$env:ODIN_VERSION.zip" -OutFile $zip
+          $hash = 'd2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8'
+          if ((Get-FileHash $zip).Hash -ne $hash) { throw 'not the Odin we expect' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\odin"
+
+      - name: Build the UI
+        run: ./ui/build.ps1 -Odin "$env:RUNNER_TEMP\odin\dist\odin.exe"
+
+      - name: Open a film in the UI
+        run: |
+          target/release/studio-ui.exe fixtures/film/inkling.film.json --at 12.5 --software --shot ui.png
+          if ($LASTEXITCODE) { throw "studio-ui failed: $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ui-windows
+          path: ui.png
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -60,12 +86,13 @@ jobs:
       - name: Install a software Vulkan driver, ffmpeg and the shader compiler
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libssl-dev mesa-vulkan-drivers libvulkan1 ffmpeg glslang-tools
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libssl-dev mesa-vulkan-drivers libvulkan1 vulkan-validationlayers ffmpeg glslang-tools
 
       - name: Check that the compiled shaders match their source
         run: |
           crates/stage/shaders/build.sh
-          git diff --exit-code -- crates/stage/shaders/spv
+          ui/gfx/shaders/build.sh
+          git diff --exit-code -- crates/stage/shaders/spv ui/gfx/shaders/spv
 
       - name: Install Rust
         run: |
@@ -77,3 +104,44 @@ jobs:
 
       - name: Test
         run: cargo test --release --workspace --locked --no-fail-fast
+
+      - name: Install Odin
+        run: |
+          curl -sSfLo "$RUNNER_TEMP/odin.tgz" "https://github.com/odin-lang/Odin/releases/download/$ODIN_VERSION/odin-linux-amd64-$ODIN_VERSION.tar.gz"
+          echo "ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01  $RUNNER_TEMP/odin.tgz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/odin"
+          tar xzf "$RUNNER_TEMP/odin.tgz" -C "$RUNNER_TEMP/odin" --strip-components=1
+          echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
+
+      # Ubuntu 24.04 has no package of it. Without window systems, which --shot does not use.
+      - uses: actions/cache@v6
+        id: sdl
+        with:
+          path: ~/sdl
+          key: sdl-${{ env.SDL_VERSION }}-ubuntu-24.04
+
+      - name: Build SDL
+        if: steps.sdl.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfLo "$RUNNER_TEMP/sdl.tgz" "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz"
+          echo "f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f  $RUNNER_TEMP/sdl.tgz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/sdl.tgz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/SDL3-$SDL_VERSION" -B "$RUNNER_TEMP/sdl" -DCMAKE_BUILD_TYPE=Release -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TEST_LIBRARY=OFF
+          cmake --build "$RUNNER_TEMP/sdl" -j "$(nproc)"
+          cmake --install "$RUNNER_TEMP/sdl" --prefix ~/sdl
+
+      - name: Build and test the UI
+        run: |
+          sudo cp -a ~/sdl/lib/libSDL3.so* /usr/local/lib/
+          sudo ldconfig
+          ui/build.sh
+          odin test ui -vet -strict-style -out:"$RUNNER_TEMP/ui-test"
+          odin test ui/api -vet -strict-style -out:"$RUNNER_TEMP/api-test"
+
+      - name: Open a film in the UI
+        run: target/release/studio-ui fixtures/film/inkling.film.json --at 12.5 --software --shot ui.png --validate
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ui-linux
+          path: ui.png
