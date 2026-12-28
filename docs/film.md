@@ -13,11 +13,15 @@ A film is JSON. Every value is a number, an expression string, or `[x, y]`. Keys
 | `base` | A value for every frame state field. A shot changes only what it names. |
 | `modifiers` | Applied after the shot to one field each, reading the shot's result as `value`, e.g. a slow drift `value - 4 * t`. |
 | `poses` | Named bundles of fields. `extends` inherits another pose; a missing field falls back to `base`. |
-| `shots` | `id`, `start`, then a `pose` or a `move` (`from`, `to`, `k`), plus `set`, `defs` and `titles`. A shot ends where the next starts. |
+| `shots` | `id`, `start`, then a `pose` or a `move` (`from`, `to`, `k`), plus `set`, `defs`, `titles`, `lifts` and `rain`. A shot ends where the next starts. |
 | `cues` | Sound cues on film time. Typing and key presses in `script` add `keys` cues themselves. |
 | `script` | What happens in the copy: `pointer`, `click`, `type`, `key`, `capture`, `scroll`, `navigate`, each at a time. |
 
 A `move` lerps every field either pose sets by `k`, so one ease drives camera, light and blur together. `set` overrides any field for the shot.
+
+A shot's `lifts` raise elements of the copy off the window: `{ "anchor": "hero-card", "height": "rise" }` floats the element with `data-anchor="hero-card"` that many pt above it, with its own shadow and focus. `height` is an expression like any other. An element can be raised only where the twin is a copy, not a still picture, and at most 8 at once. A raised element is drawn over everything on the window, including what the app draws over it there.
+
+A shot's `rain` is how hard it rains over the window, from 0 to 1, as an expression: `"rain": "ramp(t, 14.9, 15.5)"`. Drops fall behind and in front of raised elements and splash on them and on the window. Bloodshot works out where the drops are and studio draws them, so a film with rain needs a Bloodshot checkout: `bloodshot.md`.
 
 
 ## Script state

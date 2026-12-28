@@ -1,8 +1,7 @@
 //! HTML title cards for the stage. Titles are premultiplied RGBA at output size, with
 //! each baseline placed at the slot fractions used by the original Canvas2D renderer.
 
-use anyrender::render_to_buffer;
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use crate::effects;
 use blitz_paint::paint_scene;
 use film::eval::TitleState;
 use std::path::{Path, PathBuf};
@@ -109,13 +108,9 @@ pub fn render(titles: &[TitleState], width: u32, height: u32) -> Option<Raster> 
     let path = title_dir()?.join(format!("titles-{width}x{height}.html"));
     std::fs::write(&path, html(&titles, width, height)).ok()?;
     let mut document = load_document(&path, width, height, 1.0).document;
-    let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| {
-            paint_scene(scene, document.as_mut(), 1.0, width, height, 0, 0);
-        },
-        width,
-        height,
-    );
+    let rgba = effects::rasterize(width, height, None, |scene| {
+        paint_scene(scene, document.as_mut(), 1.0, width, height, 0, 0);
+    });
     Some(Raster {
         rgba: std::sync::Arc::new(rgba),
         width,

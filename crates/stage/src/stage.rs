@@ -2,9 +2,10 @@
 //! depth of field, bloom and the final grade as fullscreen passes.
 
 use crate::geometry::{self, GeometryGroup, Vertex, WindowGeometry};
-use crate::gpu::{Buffer, Gpu, Image, PipelineSpec, Pipelines};
+use crate::gpu::{Blend, Buffer, Gpu, Image, PipelineSpec, Pipelines};
 use crate::lens::{self, CameraPose};
 use crate::math::{self, FAR_DISTANCE_PT, MAX_BLUR_FRACT, MM_PER_PT, SENSOR_WIDTH_MM, TAPS_FULL};
+use crate::rain::{self, MAX_RAIN, Rain};
 use ash::vk;
 use std::fmt;
 use std::sync::Arc;
@@ -104,6 +105,19 @@ impl From<&film::Frame> for StageState {
     }
 }
 
+/// An element of the twin raised off the window.
+pub struct Lift {
+    /// Premultiplied, sRGB-encoded RGBA: a crop of the twin holding the element alone.
+    pub rgba: Vec<u8>,
+    /// The crop's place and size in twin pixels.
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+    /// The element's border box in twin pixels, `[left, top, right, bottom]`, for its shadow.
+    pub border_box: [f64; 4],
+    /// How far above the window it floats, in pt.
+    pub height: f64,
+}
+
 #[derive(Debug)]
 pub struct StageError(pub(crate) String);
 
@@ -122,8 +136,11 @@ const BYTES: vk::Format = vk::Format::R8G8B8A8_UNORM;
 const TWIN: vk::Format = vk::Format::R8G8B8A8_SRGB;
 /// Every Vulkan driver has it as a depth target.
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
-/// More than the draws of one frame, each with a descriptor set and up to two uniform slots.
-const DRAWS: u32 = 16;
+/// How many raised elements one frame can hold.
+pub const MAX_LIFTS: usize = 8;
+/// More than the draws of one frame, each with a descriptor set and up to two uniform slots:
+/// three for each raised element over the others.
+const DRAWS: u32 = 17 + 3 * MAX_LIFTS as u32;
 /// The largest uniform block is the scene's 44 floats.
 const UNIFORM_BYTES: usize = 44 * size_of::<f32>();
 
@@ -160,6 +177,10 @@ struct Shaders {
     surface: vk::Pipeline,
     edge: vk::Pipeline,
     window: vk::Pipeline,
+    shadow: vk::Pipeline,
+    lift: vk::Pipeline,
+    lift_distance: vk::Pipeline,
+    rain: vk::Pipeline,
     coc: vk::Pipeline,
     depth_viz: vk::Pipeline,
     coc_viz: vk::Pipeline,
@@ -198,6 +219,12 @@ pub struct Stage {
     surface: Mesh,
     window: Mesh,
     window_geometry: WindowGeometry,
+    /// The unit square raised elements and their shadows are drawn on.
+    quad: Mesh,
+    lifts: Vec<(Lift, Image)>,
+    rain: Rain,
+    /// Rain's quads, rewritten each frame, and their indices, which never change.
+    drops: Mesh,
     shaders: Shaders,
     pipelines: Pipelines,
     uniforms: Uniforms,
@@ -264,6 +291,10 @@ impl Stage {
             surface: create_mesh(&gpu, &surface_vertices, &surface_indices)?,
             window: create_mesh(&gpu, &window_geometry.vertices, &window_geometry.indices)?,
             window_geometry,
+            quad: create_mesh(&gpu, &geometry::QUAD_VERTICES, &geometry::QUAD_INDICES)?,
+            lifts: Vec::new(),
+            rain: Rain::default(),
+            drops: create_drops(&gpu)?,
             shaders,
             uniforms: Uniforms {
                 buffer: Buffer::new(&gpu, stride * 2 * DRAWS as usize, vk::BufferUsageFlags::UNIFORM_BUFFER)?,
@@ -315,6 +346,46 @@ impl Stage {
 
     pub fn clear_twin(&mut self) {
         self.twin = None;
+    }
+
+    /// The elements the next frames draw raised off the window; empty for none. A crop
+    /// whose pixels are unchanged is not uploaded again.
+    pub fn set_lifts(&mut self, lifts: Vec<Lift>) -> Result<(), StageError> {
+        if lifts.len() > MAX_LIFTS {
+            return err(format!("at most {MAX_LIFTS} elements can be raised at once, not {}", lifts.len()));
+        }
+        let mut old = std::mem::take(&mut self.lifts);
+        for lift in lifts {
+            let [width, height] = lift.size;
+            if width == 0 || height == 0 || lift.rgba.len() != width as usize * height as usize * 4 {
+                return err("a raised element's pixels do not match its size");
+            }
+            let same = old.iter().position(|(o, _)| o.size == lift.size && o.rgba == lift.rgba);
+            let image = match same {
+                Some(i) => old.swap_remove(i).1,
+                None => {
+                    let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
+                    let levels = width.max(height).ilog2() + 1;
+                    let image = Image::new(&self.gpu, (width, height), levels, BYTES, vk::SampleCountFlags::TYPE_1, usage)?;
+                    self.fill_upload(&lift.rgba)?;
+                    self.copy_upload(&image)?;
+                    image
+                }
+            };
+            self.lifts.push((lift, image));
+        }
+        // Lowest first, so each is drawn over those under it.
+        self.lifts.sort_by(|a, b| a.0.height.total_cmp(&b.0.height));
+        Ok(())
+    }
+
+    /// The drops and splashes the next frames draw; empty for none.
+    pub fn set_rain(&mut self, rain: Rain) -> Result<(), StageError> {
+        if rain.streaks.len() + rain.splashes.len() > MAX_RAIN {
+            return err(format!("at most {MAX_RAIN} drops and splashes can be drawn at once"));
+        }
+        self.rain = rain;
+        Ok(())
     }
 
     /// Upload premultiplied, sRGB-encoded RGBA titles at the output size. `None` clears them.
@@ -528,6 +599,48 @@ impl Stage {
                 device.cmd_draw_indexed(commands, group.count, 1, group.start, 0, 0);
             }
         }
+        // Every shadow falls on the window before any element is drawn over it.
+        let shadows = self.lifts.iter().map(|(lift, _)| {
+            (self.shaders.shadow, self.placeholder.view, shadow_constants(lift, state.lift))
+        });
+        let raised = self.lifts.iter().flat_map(|(lift, image)| {
+            [(self.shaders.lift, false), (self.shaders.lift_distance, true)].map(|(pipeline, distance)| {
+                (pipeline, image.view, lift_constants(lift, state, distance))
+            })
+        });
+        for (pipeline, view, object) in shadows.chain(raised) {
+            let object = self.uniforms.push(&object);
+            let set = self.pipelines.set(&[scene, object], &[view], self.aniso_sampler)?;
+            unsafe {
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                device.cmd_bind_descriptor_sets(commands, vk::PipelineBindPoint::GRAPHICS, self.pipelines.layout, 0, &[set], &[]);
+                device.cmd_bind_vertex_buffers(commands, 0, &[self.quad.vertices.buffer], &[0]);
+                device.cmd_bind_index_buffer(commands, self.quad.indices.buffer, 0, vk::IndexType::UINT32);
+                device.cmd_draw_indexed(commands, geometry::QUAD_INDICES.len() as u32, 1, 0, 0, 0);
+            }
+        }
+        // Rain last: everything solid hides what falls behind it.
+        let view = rain::View {
+            lens: lens::pose_position(&state.camera),
+            focus: state.focus_distance,
+            focal_length_mm: state.camera.focal_length,
+            aperture: state.blur,
+            width: self.width,
+            height: self.height,
+        };
+        let quads = rain::vertices(&self.rain, &view);
+        if !quads.is_empty() {
+            self.drops.vertices.write(0, &quads);
+            let object = self.uniforms.push(&[0.0; 24]);
+            let set = self.pipelines.set(&[scene, object], &[self.placeholder.view], self.linear_sampler)?;
+            unsafe {
+                device.cmd_bind_pipeline(commands, vk::PipelineBindPoint::GRAPHICS, self.shaders.rain);
+                device.cmd_bind_descriptor_sets(commands, vk::PipelineBindPoint::GRAPHICS, self.pipelines.layout, 0, &[set], &[]);
+                device.cmd_bind_vertex_buffers(commands, 0, &[self.drops.vertices.buffer], &[0]);
+                device.cmd_bind_index_buffer(commands, self.drops.indices.buffer, 0, vk::IndexType::UINT32);
+                device.cmd_draw_indexed(commands, (quads.len() / 4 * 6) as u32, 1, 0, 0, 0);
+            }
+        }
         unsafe { device.cmd_end_rendering(commands) };
         self.gpu.transition(commands, &t.scene, 0..1, L::COLOR_ATTACHMENT_OPTIMAL, L::SHADER_READ_ONLY_OPTIMAL);
         Ok(())
@@ -636,20 +749,76 @@ fn object_constants(lift: Option<f64>, color: [f32; 3], params: [f32; 4]) -> [f3
     values
 }
 
+/// The twin's pixels per pt.
+const TWIN_SCALE: f64 = 2.0;
+
+/// Object constants that lay the unit square over `[x, z, width, depth]` pt at height `y`.
+fn quad_constants(rect: [f64; 4], y: f64, color: [f32; 4], params: [f32; 4]) -> [f32; 24] {
+    let mut values = [0.0f32; 24];
+    values[0] = rect[2] as f32;
+    values[5] = 1.0;
+    values[10] = rect[3] as f32;
+    values[12] = rect[0] as f32;
+    values[13] = y as f32;
+    values[14] = rect[1] as f32;
+    values[15] = 1.0;
+    values[16..20].copy_from_slice(&color);
+    values[20..24].copy_from_slice(&params);
+    values
+}
+
+fn lift_constants(lift: &Lift, state: &StageState, distance: bool) -> [f32; 24] {
+    let [x, y] = lift.origin.map(f64::from);
+    let [w, h] = lift.size.map(f64::from);
+    quad_constants(
+        [x / TWIN_SCALE - 720.0, y / TWIN_SCALE - 450.0, w / TWIN_SCALE, h / TWIN_SCALE],
+        state.lift + lift.height,
+        [x as f32, y as f32, w as f32, h as f32],
+        [state.subpixel as f32, state.glass_sheen as f32, f32::from(u8::from(distance)), 0.0],
+    )
+}
+
+/// The shadow lies on the window, a little toward the bottom edge from the element: wider and
+/// softer the higher it floats, and gone as it lands.
+fn shadow_constants(lift: &Lift, window: f64) -> [f32; 24] {
+    let [l, t, r, b] = lift.border_box.map(|v| v / TWIN_SCALE);
+    let (half_x, half_z) = ((r - l) / 2.0, (b - t) / 2.0);
+    let centre = [l + half_x - 720.0, t + half_z - 450.0 + lift.height * 0.35];
+    let penumbra = 6.0 + lift.height * 0.6;
+    let strength = 0.6 * (lift.height / 24.0).clamp(0.0, 1.0);
+    let (reach_x, reach_z) = (half_x + penumbra, half_z + penumbra);
+    quad_constants(
+        [centre[0] - reach_x, centre[1] - reach_z, reach_x * 2.0, reach_z * 2.0],
+        window,
+        [centre[0] as f32, centre[1] as f32, half_x as f32, half_z as f32],
+        [penumbra as f32, strength as f32, 0.0, 0.0],
+    )
+}
+
 fn create_shaders(pipelines: &mut Pipelines, taps: usize, samples: vk::SampleCountFlags) -> Result<Shaders, StageError> {
-    let mut scene = |label, fragment: &[u8]| {
-        pipelines.pipeline(&PipelineSpec { label, vertex: spv!("scene.vert"), fragment, target: HALF, scene: Some((DEPTH, samples)), constant: None })
+    let mut scene = |label, fragment: &[u8], blend| {
+        pipelines.pipeline(&PipelineSpec { label, vertex: spv!("scene.vert"), fragment, target: HALF, scene: Some((DEPTH, samples)), constant: None, blend })
     };
-    let surface = scene("surface", spv!("surface.frag"))?;
-    let edge = scene("edge", spv!("edge.frag"))?;
-    let window = scene("window", spv!("window.frag"))?;
+    let surface = scene("surface", spv!("surface.frag"), Blend::Replace)?;
+    let edge = scene("edge", spv!("edge.frag"), Blend::Replace)?;
+    let window = scene("window", spv!("window.frag"), Blend::Replace)?;
+    let shadow = scene("shadow", spv!("shadow.frag"), Blend::Shade)?;
+    let lift = scene("lift", spv!("lift.frag"), Blend::Over)?;
+    let lift_distance = scene("lift distance", spv!("lift.frag"), Blend::Distance)?;
+    let rain = pipelines.pipeline(&PipelineSpec {
+        label: "rain", vertex: spv!("rain.vert"), fragment: spv!("rain.frag"), target: HALF, scene: Some((DEPTH, samples)), constant: None, blend: Blend::Over,
+    })?;
     let mut post = |label, fragment: &[u8], target, constant| {
-        pipelines.pipeline(&PipelineSpec { label, vertex: spv!("post.vert"), fragment, target, scene: None, constant })
+        pipelines.pipeline(&PipelineSpec { label, vertex: spv!("post.vert"), fragment, target, scene: None, constant, blend: Blend::Replace })
     };
     Ok(Shaders {
         surface,
         edge,
         window,
+        shadow,
+        lift,
+        lift_distance,
+        rain,
         coc: post("coc", spv!("coc.frag"), HALF, None)?,
         depth_viz: post("depth viz", spv!("depth_viz.frag"), HALF, None)?,
         coc_viz: post("coc viz", spv!("coc_viz.frag"), HALF, None)?,
@@ -666,6 +835,14 @@ fn create_mesh(gpu: &Arc<Gpu>, vertices: &[Vertex], indices: &[u32]) -> Result<M
     Ok(Mesh {
         vertices: Buffer::with_data(gpu, vertices, vk::BufferUsageFlags::VERTEX_BUFFER)?,
         indices: Buffer::with_data(gpu, indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
+    })
+}
+
+fn create_drops(gpu: &Arc<Gpu>) -> Result<Mesh, StageError> {
+    let indices: Vec<u32> = (0..MAX_RAIN as u32).flat_map(|quad| geometry::QUAD_INDICES.map(|i| quad * 4 + i)).collect();
+    Ok(Mesh {
+        vertices: Buffer::new(gpu, MAX_RAIN * 4 * size_of::<Vertex>(), vk::BufferUsageFlags::VERTEX_BUFFER)?,
+        indices: Buffer::with_data(gpu, &indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
     })
 }
 

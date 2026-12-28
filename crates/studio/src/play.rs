@@ -12,7 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::copy::{
-    measure_anchor_boxes, record_document_color, render_document_color, render_document_copy, CopyRender,
+    measure_anchor_boxes, record_document_color, render_document_color, render_document_copy,
+    render_document_lifted, CopyRender,
 };
 use crate::raster::{AssetLog, Raster, load_document};
 
@@ -388,6 +389,23 @@ fn composite_sprite(
     }
 }
 
+/// One anchor raised off the window.
+pub struct LiftedLayer {
+    /// Premultiplied, at full copy size; transparent outside the anchor.
+    pub raster: Raster,
+    /// The anchor's border box in device px.
+    pub border_box: [f64; 4],
+}
+
+/// A frame split into what stays on the window and what is raised off it.
+pub struct LiftedFrame {
+    pub window: Raster,
+    /// In the order the names were asked for.
+    pub layers: Vec<LiftedLayer>,
+}
+
+type LiftedPaint = (Vec<String>, Raster, Vec<(NodeId, Raster)>);
+
 /// Plays film script state on one already parsed copy.
 ///
 /// `frame()` intentionally returns only the composited copy raster; the film renderer
@@ -414,6 +432,7 @@ pub struct CopyPlayer {
     /// The recorded commands of the last rasterized color paint and its raster.
     painted: Option<(anyrender::Scene, Raster)>,
     layers_cache: Option<CopyRender>,
+    lifted_cache: Option<LiftedPaint>,
     pub color_renders: usize,
     pub layer_renders: usize,
     pub profile: CopyProfile,
@@ -478,6 +497,7 @@ impl CopyPlayer {
             color_cache: None,
             painted: None,
             layers_cache: None,
+            lifted_cache: None,
             color_renders: 0,
             layer_renders: 0,
             profile: CopyProfile::default(),
@@ -540,6 +560,83 @@ impl CopyPlayer {
         }
         let base = self.color_cache.as_ref().unwrap().clone();
         self.compose_overlays(frame, script, base)
+    }
+
+    /// Render one film frame with the anchors `names` split off the window. Sprites go with
+    /// the layer that holds their element, and the pointer with the layer it is over, so
+    /// stacking every layer back on the window gives [`Self::frame`].
+    pub fn frame_lifted(
+        &mut self,
+        frame: &film::Frame,
+        script: &film::ScriptState,
+        names: &[String],
+    ) -> Result<LiftedFrame, String> {
+        // Applies the state and refreshes anchor boxes and sprite visibility.
+        self.frame(frame, script);
+        if self.lifted_cache.as_ref().is_none_or(|(cached, ..)| cached != names) {
+            let paint_start = Instant::now();
+            let (window, layers) =
+                render_document_lifted(&mut self.document, self.width, self.height, self.scale, names)?;
+            self.profile.paint += paint_start.elapsed();
+            self.lifted_cache = Some((names.to_vec(), window, layers));
+        }
+        let (_, window, layers) = self.lifted_cache.as_ref().unwrap();
+        let (width, height) = (window.width, window.height);
+        let boxes: Vec<[f64; 4]> = names
+            .iter()
+            .map(|name| self.anchor_boxes_device.get(name).map_or([0.0; 4], |(border, _)| *border))
+            .collect();
+        let mut base = window.rgba.as_ref().clone();
+        let mut lifted: Vec<Vec<u8>> = layers.iter().map(|(_, raster)| raster.rgba.as_ref().clone()).collect();
+        let twin_time = frame.get("twinTime");
+        for sprite in self.sprites.iter().filter(|sprite| sprite.shown) {
+            let Some((rect, clip)) = self.sprite_placement(sprite) else { continue };
+            let cell = &sprite.frames[Self::sprite_cell(sprite, twin_time)];
+            let home = layers.iter().position(|(node, _)| self.is_within(sprite.node, *node));
+            let target = match home {
+                Some(i) => &mut lifted[i],
+                None => &mut base,
+            };
+            composite_sprite(target, width, height, cell, rect, clip);
+        }
+        if let Some(pointer) = script.pointer {
+            let scale = f64::from(self.scale);
+            let [x, y] = [pointer[0] * scale, pointer[1] * scale];
+            let over = boxes.iter().rposition(|b| x >= b[0] && x < b[2] && y >= b[1] && y < b[3]);
+            let target = match over {
+                Some(i) => &mut lifted[i],
+                None => &mut base,
+            };
+            composite_sprite(
+                target,
+                width,
+                height,
+                &self.pointer,
+                [x, y, f64::from(self.pointer.width), f64::from(self.pointer.height)],
+                [0.0, 0.0, f64::from(width), f64::from(height)],
+            );
+        }
+        let raster = |rgba| Raster { rgba: Arc::new(rgba), width, height, layout_ms: 0 };
+        Ok(LiftedFrame {
+            window: raster(base),
+            layers: lifted
+                .into_iter()
+                .zip(boxes)
+                .map(|(rgba, border_box)| LiftedLayer { raster: raster(rgba), border_box })
+                .collect(),
+        })
+    }
+
+    fn is_within(&self, mut node: NodeId, ancestor: NodeId) -> bool {
+        loop {
+            if node == ancestor {
+                return true;
+            }
+            match self.document.get_node(node).and_then(|n| n.parent) {
+                Some(parent) => node = parent,
+                None => return false,
+            }
+        }
     }
 
     /// Render the full copy layer set for one film frame.
@@ -750,6 +847,7 @@ impl CopyPlayer {
         if repaint {
             self.color_cache = None;
             self.layers_cache = None;
+            self.lifted_cache = None;
         }
     }
 

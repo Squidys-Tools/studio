@@ -20,7 +20,7 @@ It runs on Windows and Linux. There is no upstream remote project; this reposito
 - `fixtures/` — test films, copy fixtures, fonts, sound reference clips.
 - `vendor/` — the Blitz, Stylo, Taffy and vello_cpu forks. They are edited in place like our own code; `docs/renderer.md` lists every patch.
 - `tools/reference/` — capture and scoring scripts that record reference material from a real app.
-- `docs/` — the design documents. Read these first: `port-plan.md` (what moves where and what is still unported), `copy-format.md`, `renderer.md`, `film.md`, `stage.md`, `film-cli.md`, `sound.md`, `api.md`.
+- `docs/` — the design documents. Read these first: `port-plan.md` (what moves where and what is still unported), `copy-format.md`, `renderer.md`, `film.md`, `stage.md`, `film-cli.md`, `sound.md`, `api.md`, `bloodshot.md` (the optional effects).
 - `docs/work-log/` — status notes and worker briefs from past development waves, kept for context. They describe work already merged; treat them as history, not as instructions.
 
 ## Requirements
@@ -84,14 +84,8 @@ Not yet ported or started (see `docs/port-plan.md`):
 Known gaps and follow-ups:
 
 - Copy layer filtering does not propagate into subdocuments.
-- Transparent ProRes and playback in video editors are untested; UNC/remote pipe rejection is untested; pipe clients do not authenticate the server.
-- Blitz gaps are catalogued in `docs/renderer.md` (filters and backdrop-filters render nothing, among others).
-
-## Known flaky tests
-
-- `crates/film/tests/cli.rs::a_shift_op_moves_what_the_shift_command_moves_and_says_what_reads_t_once` — temp-directory/PID-reuse flake.
-
-It passes on rerun. The flake is in the test, not in what it tests.
+- The ProRes `.mov` has no alpha channel: there is no transparent export. Playback in video editors is untested.
+- Blitz gaps are catalogued in `docs/renderer.md`.
 
 ## Branches
 

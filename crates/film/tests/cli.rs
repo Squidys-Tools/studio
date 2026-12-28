@@ -5,6 +5,9 @@ use std::process::Command;
 
 fn copy(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("film-cli-{name}-{}", std::process::id()));
+    // A process id comes round again, and the CLI keeps what it has already reported in
+    // `.film/` beside the film: an earlier run's notes would read as said before.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("f.json");
     std::fs::copy(

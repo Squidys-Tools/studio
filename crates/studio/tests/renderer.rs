@@ -1091,3 +1091,75 @@ fn text_paints_from_sub_pixel_layout() {
         );
     }
 }
+
+fn assert_pixels(r: &Raster, scale: u32, expected: &[((u32, u32), [u8; 3])]) {
+    for &((x, y), rgb) in expected {
+        let p = r.pixel(x * scale, y * scale);
+        assert!(
+            p[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) <= 3),
+            "({x}, {y}) at {scale}x is {p:?}, Chromium's is {rgb:?}"
+        );
+    }
+}
+
+#[test]
+fn filters_draw_as_chromium_draws_them() {
+    // Chromium's pixels. Stock Blitz drew every one of these sharp and in its own color.
+    for (scale, halo, under_shadow, child) in [(1, 119, 35, 208), (2, 123, 23, 206)] {
+        let r = fixture_at("filter.html", 320, 200, scale as f32);
+        let blue = if scale == 1 { 20 } else { 11 };
+        assert_pixels(
+            &r,
+            scale,
+            &[
+                // blur() at the box's edge and past it.
+                ((20, 50), [halo; 3]),
+                ((14, 50), [213; 3]),
+                // The box shadow and the overflowing child blur with their element.
+                ((130, 62), [under_shadow; 3]),
+                ((175, 35), [blue, blue, child]),
+                // brightness(0.5) saturate(1.4), in that order.
+                ((240, 40), [17, 63, 126]),
+                // drop-shadow() takes the element's color when it names none.
+                ((60, 150), [0, 170, 0]),
+                // Outside a box that is scaled up, with a blur scaled up with it.
+                ((145, 130), [204, 0, 0]),
+                ((90, 130), [255; 3]),
+            ],
+        );
+    }
+}
+
+#[test]
+fn backdrop_filters_blur_what_is_behind_the_border_box() {
+    let r = fixture("backdrop-filter.html", 320, 200);
+    assert_pixels(
+        &r,
+        1,
+        &[
+            // Outside the rounded corner the stripes stay sharp.
+            ((22, 22), [0; 3]),
+            ((75, 60), [132; 3]),
+            ((85, 60), [123; 3]),
+            ((32, 60), [118; 3]),
+            // blur(20px) brightness(0.8) under a translucent blue.
+            ((240, 60), [76, 76, 140]),
+            ((184, 60), [61, 61, 125]),
+            // A translucent ancestor's own layer is all its child sees: nothing.
+            ((75, 150), [255; 3]),
+            ((85, 150), [0; 3]),
+        ],
+    );
+}
+
+#[test]
+fn a_lifted_backdrop_filter_still_blurs_the_window_under_it() {
+    let copy = copy_fixture("backdrop-filter.html", 320, 200);
+    for (x, y) in [(75, 60), (85, 60), (32, 60), (22, 22)] {
+        let (whole, layered) = (copy.color.pixel(x, y), composed_pixel(&copy, x, y));
+        assert!(
+            whole.iter().zip(layered).all(|(a, b)| a.abs_diff(b) <= 3),
+            "({x}, {y}): the frame has {whole:?}, its layers {layered:?}"
+        );
+    }
+}

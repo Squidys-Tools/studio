@@ -5,20 +5,32 @@ pub(crate) use style::computed_values::filter::single_value::T as StyloFilter;
 use anyrender::filters::{Filter, FilterEffect};
 use kurbo::Rect;
 
-pub(crate) fn convert_filters(filters: &[StyloFilter], bounds: Rect) -> Option<Filter> {
+/// `scale` takes CSS px to the device px the scene is in, and `current_color` is the element's.
+pub(crate) fn convert_filters(
+    filters: &[StyloFilter],
+    bounds: Rect,
+    scale: f64,
+    current_color: &AbsoluteColor,
+) -> Option<Filter> {
     if filters.is_empty() {
         return None;
     }
 
     Some(Filter::linear_list(
-        filters.iter().filter_map(convert_single_filter),
+        filters
+            .iter()
+            .filter_map(|filter| convert_single_filter(filter, scale as f32, current_color)),
         bounds,
     ))
 }
 
-pub(crate) fn convert_single_filter(filter: &StyloFilter) -> Option<FilterEffect> {
+pub(crate) fn convert_single_filter(
+    filter: &StyloFilter,
+    scale: f32,
+    current_color: &AbsoluteColor,
+) -> Option<FilterEffect> {
     Some(match filter {
-        StyloFilter::Blur(radius) => FilterEffect::blur(radius.px()),
+        StyloFilter::Blur(radius) => FilterEffect::blur(radius.px() * scale),
         StyloFilter::Brightness(amount) => FilterEffect::brightness(amount.0),
         StyloFilter::Contrast(amount) => FilterEffect::contrast(amount.0),
         StyloFilter::Grayscale(amount) => FilterEffect::grayscale(amount.0),
@@ -28,13 +40,12 @@ pub(crate) fn convert_single_filter(filter: &StyloFilter) -> Option<FilterEffect
         StyloFilter::Saturate(amount) => FilterEffect::saturate(amount.0),
         StyloFilter::Sepia(amount) => FilterEffect::sepia(amount.0),
         StyloFilter::DropShadow(shadow) => FilterEffect::drop_shadow(
-            shadow.horizontal.px(),
-            shadow.vertical.px(),
-            shadow.blur.px(),
-            // TODO: pass in correct currentColor
+            shadow.horizontal.px() * scale,
+            shadow.vertical.px() * scale,
+            shadow.blur.px() * scale,
             shadow
                 .color
-                .resolve_to_absolute(&AbsoluteColor::BLACK)
+                .resolve_to_absolute(current_color)
                 .as_color_color(),
         ),
         StyloFilter::Url(_) => return None,
