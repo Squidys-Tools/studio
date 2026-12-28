@@ -440,12 +440,17 @@ Render_Params :: struct {
 	pass: Maybe(string) `json:"pass,omitempty"`,
 	// Film params to set, by name, as `--param name=value`.
 	params: map[string]f64 `json:"params,omitempty"`,
+	// Whether a video reuses what an earlier render under this root encoded, and keeps
+	// what it encodes; true by default. False renders every frame, as `--no-cache`.
+	cache: Maybe(bool) `json:"cache,omitempty"`,
 }
 
 // What `studio render` prints, with `text`: that line.
 Rendered :: struct {
 	text: string `json:"text"`,
 	frames: u64 `json:"frames"`,
+	// Frames of a video taken from an earlier render instead of being drawn again.
+	reused: u64 `json:"reused"`,
 	seconds: f64 `json:"seconds"`,
 	// The output, as given.
 	out: string `json:"out"`,
