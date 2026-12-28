@@ -85,7 +85,7 @@ Known gaps and follow-ups:
 
 - Copy layer filtering does not propagate into subdocuments.
 - Transparent ProRes and playback in video editors are untested; UNC/remote pipe rejection is untested; pipe clients do not authenticate the server.
-- Blitz gaps are catalogued in `docs/renderer.md` (filters and backdrop-filters render nothing, among others).
+- Blitz gaps are catalogued in `docs/renderer.md`.
 
 ## Known flaky tests
 
