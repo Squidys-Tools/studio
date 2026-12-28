@@ -87,7 +87,7 @@ Known gaps and follow-ups:
 
 - Copy layer filtering does not propagate into subdocuments.
 - The ProRes `.mov` has no alpha channel: there is no transparent export. Playback in video editors is untested.
-- Blitz gaps are catalogued in `docs/renderer.md` (filters and backdrop-filters render nothing, among others).
+- Blitz gaps are catalogued in `docs/renderer.md`.
 
 ## Branches
 

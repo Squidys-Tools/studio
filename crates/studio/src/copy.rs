@@ -1,7 +1,6 @@
 //! `studio copy <in.html> <out-dir> <width> <height> <scale>`: renders a copy's layer set.
 
-use anyrender::{AntiAliasing, PaintScene as _, render_to_buffer};
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use anyrender::{AntiAliasing, PaintScene as _};
 use blitz_dom::{CssErrorKind, CssParseError, LocalName, NodeId, local_name};
 use blitz_paint::{PaintFilter, PaintedNode, paint_scene_filtered};
 use peniko::Fill;
@@ -18,6 +17,7 @@ use style::values::generics::color::GenericColor;
 use style::values::specified::box_::DisplayInside;
 use style_traits::ToCss as _;
 
+use crate::effects;
 use crate::raster::{Raster, load_document, write_png};
 
 #[derive(Clone)]
@@ -144,9 +144,13 @@ fn paint_layer(
     filter: PaintFilter,
     probe_nodes: &[NodeId],
     white: bool,
+    under: Option<&Raster>,
 ) -> (Raster, Vec<PaintedNode>) {
     let mut painted = Vec::new();
-    let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
+    let rgba = effects::rasterize(
+        width,
+        height,
+        under.map(|raster| raster.rgba.as_slice()),
         |scene| {
             if white {
                 scene.fill(
@@ -170,8 +174,6 @@ fn paint_layer(
                 probe_nodes,
             );
         },
-        width,
-        height,
     );
     (
         Raster {
@@ -1036,6 +1038,7 @@ pub(crate) fn render_document_color(
         PaintFilter::All,
         &probe_nodes,
         true,
+        None,
     );
     raster.layout_ms = layout_ms;
     let boxes = anchor_boxes_from_painted(document, discovered, &painted, scale, pw, ph);
@@ -1120,13 +1123,16 @@ pub(crate) fn render_document_lifted(
                 .ok_or_else(|| format!("the copy has no data-anchor {name:?} to lift"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let window = paint_layer(document, scale, pw, ph, PaintFilter::Except(nodes.clone()), &[], true).0;
+    let except = PaintFilter::Except(nodes.clone());
+    let window = paint_layer(document, scale, pw, ph, except, &[], true, None).0;
     let layers = nodes
         .iter()
         .map(|&node| {
             let others = nodes.iter().copied().filter(|other| *other != node).collect();
             let filter = PaintFilter::Only { anchor: node, others };
-            (node, paint_layer(document, scale, pw, ph, filter, &[], false).0)
+            let (layer, _) =
+                paint_layer(document, scale, pw, ph, filter, &[], false, Some(&window));
+            (node, layer)
         })
         .collect();
     Ok((window, layers))
@@ -1165,6 +1171,7 @@ pub(crate) fn render_document_copy(
         PaintFilter::All,
         &probe_nodes,
         true,
+        None,
     );
 
     // `painted` is in paint order. Anchors that were entirely culled keep discovery order at the end.
@@ -1195,6 +1202,7 @@ pub(crate) fn render_document_copy(
         PaintFilter::Except(anchor_nodes.clone()),
         &[],
         true,
+        None,
     )
     .0;
 
@@ -1218,6 +1226,7 @@ pub(crate) fn render_document_copy(
             },
             &[],
             false,
+            Some(&base),
         )
         .0;
         let name = discovered
@@ -1249,7 +1258,8 @@ pub(crate) fn render_document_copy(
         }
     }
 
-    let text_raster = paint_layer(document, scale, pw, ph, PaintFilter::TextOnly, &[], false).0;
+    let text_only = PaintFilter::TextOnly;
+    let text_raster = paint_layer(document, scale, pw, ph, text_only, &[], false, None).0;
     let text: Vec<u8> = text_raster
         .rgba
         .as_chunks::<4>()

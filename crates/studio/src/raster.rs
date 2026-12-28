@@ -1,8 +1,8 @@
 //! `studio raster <in.html> <out.png> <width> <height> <scale>`: renders the viewport of a
 //! static HTML copy with Blitz on the CPU.
 
-use anyrender::{render_to_buffer, AntiAliasing, PaintScene as _};
-use anyrender_vello_cpu::VelloCpuImageRenderer;
+use crate::effects;
+use anyrender::{AntiAliasing, PaintScene as _};
 use blitz_dom::{util::Color, DocumentConfig};
 use blitz_html::HtmlDocument;
 use blitz_net::Provider;
@@ -136,7 +136,10 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
         layout_ms,
         ..
     } = load_document(input, width, height, scale);
-    let rgba = render_to_buffer::<VelloCpuImageRenderer, _>(
+    let rgba = effects::rasterize(
+        pw,
+        ph,
+        None,
         |scene| {
             scene.fill(
                 Fill::NonZero,
@@ -148,8 +151,6 @@ pub fn render(input: &Path, width: u32, height: u32, scale: f32) -> Raster {
             );
             paint_scene(scene, document.as_mut(), scale as f64, pw, ph, 0, 0);
         },
-        pw,
-        ph,
     );
     Raster {
         rgba: Arc::new(rgba),

@@ -739,6 +739,42 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         let paints_own_box = !node.is_inline_with_only_block_children();
 
+        // A `filter` applies to everything the element draws, outlines and shadows included,
+        // so its layer is the outer one and has no clip of its own.
+        let current_color = styles.clone_color();
+        let filter = convert_filters(
+            &effects.filter.0,
+            cx.frame.border_box_path().bounding_box(),
+            self.scale,
+            &current_color,
+        )
+        .map(Arc::new);
+        // The layer takes the element's transform, which the filter's lengths follow, and
+        // covers the viewport and as much again around it.
+        let reach = Rect::new(
+            self.initial_x,
+            self.initial_y,
+            self.initial_x + self.width as f64,
+            self.initial_y + self.height as f64,
+        )
+        .inflate(self.width as f64, self.height as f64);
+        // A transform that flattens the element leaves it nothing to draw or filter.
+        let filtered = filter.is_some() && cx.transform.determinant() != 0.0;
+        let filter_layer_pushed = self.layer_manager.maybe_push_layer(
+            scene,
+            filtered,
+            BlendMode::default(),
+            1.0,
+            cx.transform,
+            &if filtered {
+                cx.transform.inverse().transform_rect_bbox(reach)
+            } else {
+                Rect::ZERO
+            },
+            filter,
+            None,
+        );
+
         if paints_own && !text_only {
             cx.draw_outline(scene);
             if paints_own_box {
@@ -765,41 +801,38 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let unscrolled_transform = cx.transform;
 
                 let border_box = cx.frame.border_box_path().bounding_box();
-                let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
-                let backdrop_filter =
-                    convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
+                let backdrop_filter = convert_filters(
+                    &effects.backdrop_filter.0,
+                    border_box,
+                    self.scale,
+                    &current_color,
+                )
+                .map(Arc::new);
+                let has_backdrop_filter = backdrop_filter.is_some();
 
-                // Adjust effect layer clip by filter expansion area
-                //
-                // Returns a rectangle centered at the origin representing how much the filter
-                // expands the processing region in each direction. The rect coordinates are:
-                // - x0: negative left expansion
-                // - y0: negative top expansion
-                // - x1: positive right expansion
-                // - y1: positive bottom expansion
-                let filter_expansion_area = filter
-                    .as_ref()
-                    .map(|f| f.expansion_rect())
-                    .unwrap_or(Rect::ZERO);
-
-                let mut effect_layer_clip = border_box;
-                effect_layer_clip.x0 += filter_expansion_area.x0;
-                effect_layer_clip.y0 += filter_expansion_area.y0;
-                effect_layer_clip.x1 += filter_expansion_area.x1;
-                effect_layer_clip.y1 += filter_expansion_area.y1;
-
-                // Opacity/Filter layer if box has opacity or a filter.
+                // Opacity/backdrop layer if box has opacity or a backdrop filter.
                 // Clipped to border-box as it needs to include the background and borders.
                 self.layer_manager.maybe_with_layer(
                     scene,
-                    has_opacity || filter.is_some() || backdrop_filter.is_some(),
+                    has_opacity || has_backdrop_filter,
                     BlendMode::default(),
                     opacity,
                     cx.transform,
-                    &effect_layer_clip,
-                    filter,
+                    &border_box,
+                    None,
                     backdrop_filter,
                     |scene| {
+                        // The backdrop shows through the rounded border box: an empty clip
+                        // layer, first thing in the layer, names that shape.
+                        if has_backdrop_filter {
+                            scene.push_clip_layer(
+                                Fill::NonZero,
+                                cx.transform,
+                                &cx.frame.border_box_path(),
+                            );
+                            scene.pop_layer();
+                        }
+
                         if paints_own && !text_only {
                             if paints_own_box {
                                 cx.draw_background(scene);
@@ -884,6 +917,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             },
         );
 
+        self.layer_manager
+            .maybe_pop_layer(scene, filter_layer_pushed);
         self.layer_manager
             .maybe_pop_layer(scene, blend_layer_pushed);
         self.layer_manager

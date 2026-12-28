@@ -1493,7 +1493,7 @@ impl Node {
     }
 
     /// Whether this node's styles apply an atomic paint effect (opacity, filter,
-    /// clip-path, mask) to its subtree.
+    /// backdrop-filter, clip-path, mask) to its subtree.
     pub(crate) fn applies_atomic_paint_effect(&self) -> bool {
         use style::values::computed::basic_shape::ClipPath;
         use style::values::generics::image::GenericImage;
@@ -1507,7 +1507,7 @@ impl Node {
         }
 
         let effects = style.get_effects();
-        if !effects.filter.0.is_empty() {
+        if !effects.filter.0.is_empty() || !effects.backdrop_filter.0.is_empty() {
             return true;
         }
 

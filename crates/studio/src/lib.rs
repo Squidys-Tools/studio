@@ -1,5 +1,6 @@
 pub mod copy;
 pub mod copy_assets;
+mod effects;
 mod fonts;
 pub mod methods;
 pub mod play;

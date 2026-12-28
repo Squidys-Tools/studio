@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; background: #ffffff; }
+  div { position: absolute; }
+  .stripes { left: 0; top: 0; width: 320px; height: 200px; background: repeating-linear-gradient(90deg, #000 0 10px, #fff 10px 20px); }
+  .glass { left: 20px; top: 20px; width: 120px; height: 80px; border-radius: 30px; backdrop-filter: blur(8px); }
+  .tint { left: 180px; top: 20px; width: 120px; height: 80px; background: rgba(0, 0, 255, 0.25); backdrop-filter: blur(20px) brightness(0.8); }
+  /* A backdrop filter sees only what its translucent ancestor has painted: here, nothing. */
+  .group { left: 20px; top: 120px; width: 120px; height: 60px; opacity: 0.99; }
+  .group > div { left: 0; top: 0; width: 120px; height: 60px; backdrop-filter: blur(8px); }
+</style>
+<div class="stripes"></div>
+<div class="glass" data-anchor="glass"></div>
+<div class="tint"></div>
+<div class="group"><div></div></div>
