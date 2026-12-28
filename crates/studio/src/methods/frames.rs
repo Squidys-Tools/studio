@@ -3,6 +3,7 @@
 //! players and stages stay loaded in the session, so scrubbing pays for their setup once.
 
 use crate::copy::CopyRender;
+use super::scratch;
 use crate::copy_assets::{CopyAssets, FileStat};
 use crate::play::CopyPlayer;
 use crate::raster::encode_png;
@@ -446,6 +447,7 @@ fn copy_frame(cx: &Ctx, p: CopyFrameParams) -> Result<CopyFrame, Failure> {
             .and_then(|b| serde_json::from_slice::<CopyBoxes>(&b).ok())
         && png.is_file()
     {
+        scratch::used(&png);
         return Ok(CopyFrame {
             text: frame_text(true, &rel),
             path: rel,
@@ -474,6 +476,7 @@ fn copy_frame(cx: &Ctx, p: CopyFrameParams) -> Result<CopyFrame, Failure> {
     let boxes = CopyBoxes::of(&copy);
     write_whole(&png, &encode_png(&copy.color, png::Compression::Fast))?;
     write_whole(&sidecar, &serde_json::to_vec(&boxes).map_err(|e| e.to_string())?)?;
+    scratch::wrote(&dir);
     Ok(CopyFrame {
         text: frame_text(false, &rel),
         path: rel,
@@ -586,6 +589,7 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
     let (mut png, mut rel) = paths_for(&key);
     let assets_complete = twin_assets.as_ref().is_none_or(|assets| assets.complete());
     if assets_complete && png.is_file() {
+        scratch::used(&png);
         return Ok(StageFrame { text: frame_text(true, &rel), path: rel, width, height, reused: true });
     }
 
@@ -658,6 +662,7 @@ fn stage_frame(cx: &Ctx, p: StageFrameParams) -> Result<StageFrame, Failure> {
         }
     }
     std::fs::rename(&partial, &png).map_err(|e| Failure::new(format!("{}: {e}", png.display())))?;
+    scratch::wrote(&dir);
     Ok(StageFrame { text: frame_text(false, &rel), path: rel, width, height, reused: false })
 }
 

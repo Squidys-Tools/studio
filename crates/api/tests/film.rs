@@ -31,6 +31,8 @@ fn every_film_method_on_every_fixture_film() {
         let shots = tl["shots"].as_array().unwrap();
         assert!(!shots.is_empty(), "{name}");
         assert_eq!(shots[0]["start"], 0.0, "{name}");
+        assert_eq!(tl["duration"], shots.last().unwrap()["end"], "{name}");
+        assert_eq!(tl["fps"], 24.0, "{name}");
         assert!(tl["text"].as_str().unwrap().contains("shots:\n"), "{name}");
 
         let look = c.ok("film.look", json!({"film": f, "t": [0, 1.5]}));
