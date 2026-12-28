@@ -115,6 +115,10 @@ pub struct RenderParams {
     /// Film params to set, by name, as `--param name=value`.
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
+    /// Whether a video reuses what an earlier render under this root encoded, and keeps
+    /// what it encodes; true by default. False renders every frame, as `--no-cache`.
+    #[serde(default)]
+    pub cache: Option<bool>,
 }
 
 /// What `studio render` prints, with `text`: that line.
@@ -122,6 +126,8 @@ pub struct RenderParams {
 pub struct Rendered {
     pub text: String,
     pub frames: u64,
+    /// Frames of a video taken from an earlier render instead of being drawn again.
+    pub reused: u64,
     pub seconds: f64,
     /// The output, as given.
     pub out: String,
@@ -152,6 +158,7 @@ fn render_start(job: &JobCtx, p: RenderParams) -> Result<Rendered, Failure> {
         software: p.software,
         pass: parse_pass(p.pass.as_deref())?,
         params: p.params.clone(),
+        cache: p.cache.unwrap_or(true).then(|| session.root().join(render::CACHE_DIR)),
     };
     // A fresh player, as `studio render` loads one: a render plays every frame in order,
     // and holding a cached player that long would keep `copy.frame` waiting.
@@ -172,6 +179,7 @@ fn render_start(job: &JobCtx, p: RenderParams) -> Result<Rendered, Failure> {
             render::rendered_line(rendered.frames, rendered.seconds, &p.out)
         ),
         frames: rendered.frames,
+        reused: rendered.reused,
         seconds: rendered.seconds,
         out: p.out,
     })
