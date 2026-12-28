@@ -63,7 +63,12 @@ float4 main(PSIn input) : SV_Target0 {
     alpha *= 1.0 - uFade;
     c = c * (1.0 - title.a) + clamp(title.rgb, 0.0, 1.0);
     alpha = alpha * (1.0 - title.a) + title.a;
+    // Players that ignore alpha show the colour as it is, so keep it from standing out where
+    // there is next to none: a faint shadow's 8-bit colour divides back to a bright fringe.
+    // Dividing by no less than FAINT moves what shows over a background by 2/255 at most.
+    static const float FAINT = 8.0 / 255.0;
+    float3 straight = c / max(alpha, FAINT);
     // Less than half a step of alpha rounds to none; keep those pixels clean.
-    return alpha < 0.5 / 255.0 ? float4(0.0, 0.0, 0.0, 0.0) : float4(c / alpha, alpha);
+    return alpha < 0.5 / 255.0 ? float4(0.0, 0.0, 0.0, 0.0) : float4(straight, alpha);
 #endif
 }

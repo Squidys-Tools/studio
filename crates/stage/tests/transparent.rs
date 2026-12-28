@@ -148,3 +148,25 @@ fn fading_goes_to_nothing_and_only_the_final_pass_is_transparent() {
     let state = StageState { transparent: true, ..state() };
     assert!(stage.render_pass(&state, Pass::Scene).is_err());
 }
+
+#[test]
+fn next_to_no_coverage_has_next_to_no_colour() {
+    let mut stage = stage();
+    let state = state();
+    let bare = clear(&mut stage, &state);
+    // White at one step of alpha, off the window: what a faint shadow's rounding leaves.
+    stage
+        .set_lifts(vec![Lift {
+            rgba: [1, 1, 1, 1].repeat(800 * 600),
+            origin: [2080, 600],
+            size: [800, 600],
+            border_box: [2080.0, 600.0, 2880.0, 1200.0],
+            height: 700.0,
+        }])
+        .unwrap();
+    let pixels = clear(&mut stage, &state);
+    let faint: Vec<_> = bare.iter().zip(&pixels).filter(|(b, p)| b[3] == 0 && p[3] > 0).map(|(_, p)| p).collect();
+    assert!(faint.len() > 50, "{} faint pixels", faint.len());
+    // A player that ignores alpha shows the colour alone.
+    assert!(faint.iter().all(|p| p[3] <= 2 && p[..3].iter().all(|&c| c <= 64)), "{:?}", faint.iter().max());
+}
