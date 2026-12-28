@@ -157,6 +157,35 @@ fn apply_writes_answers_with_problems_and_tells_every_client() {
 }
 
 #[test]
+fn an_adjusted_frame_reads_as_asked_and_its_undo_goes_back_through_apply() {
+    let root = temp_root("adjust");
+    let s = session(&root, api::standard());
+    let mut a = Client::new(&s);
+    let f = film("inkling.film.json");
+    let look = |a: &mut Client| a.ok("film.look", json!({"film": f, "t": 13, "fields": ["camera"]}))["frames"][0]["values"].clone();
+    let before = look(&mut a);
+    let values = json!({"camera.distance": 700, "camera.target.x": 640});
+    let dry = a.ok("film.adjust", json!({"film": f, "t": 13, "values": values, "dry": true}));
+    assert_eq!(dry["written"], false);
+    assert_eq!(dry["values"], json!({"camera.distance": 700.0, "camera.target.x": 640.0}));
+    assert!(a.quiet());
+    let w = a.ok("film.adjust", json!({"film": f, "t": 13, "values": values}));
+    assert_eq!(w["written"], true);
+    assert_eq!(a.next()["params"]["kind"], "film.changed");
+    assert_eq!(look(&mut a)["camera.distance"], 700.0);
+    let w = a.ok("film.apply", json!({"film": f, "ops": w["undo"]}));
+    assert_eq!(a.next()["params"]["kind"], "film.changed");
+    assert_eq!(look(&mut a), before);
+    // And the undo of that does it again.
+    a.ok("film.apply", json!({"film": f, "ops": w["undo"]}));
+    assert_eq!(a.next()["params"]["kind"], "film.changed");
+    assert_eq!(look(&mut a)["camera.distance"], 700.0);
+    let e = a.err("film.adjust", json!({"film": f, "t": 13, "values": {"camera.zoom": 2}}));
+    assert_eq!(e.code, 1);
+    assert!(e.message.contains("camera.zoom"), "{e:?}");
+}
+
+#[test]
 fn a_film_changed_on_disk_is_parsed_again_and_announced() {
     let root = temp_root("disk");
     let s = session(&root, api::standard());

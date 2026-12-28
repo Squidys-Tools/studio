@@ -3,7 +3,7 @@
 
 use crate::expr::{self, Expr, FUNCTIONS, Value};
 use crate::model::{
-    ActionKind, FPS, Film, Problem, SCALARS, Shot, TITLE_STYLES, TRACKS, VECTORS, suggest,
+    ActionKind, FPS, Film, Move, Problem, SCALARS, Shot, TITLE_STYLES, TRACKS, VECTORS, suggest,
 };
 use serde::Serialize;
 use std::cell::RefCell;
@@ -382,6 +382,13 @@ impl<'f> Ctx<'f> {
         })
     }
 
+    /// How far along its move the shot is.
+    fn k(&self, shot: &Shot, m: &Move) -> R<f64> {
+        self.memo("k".into(), format!("shots.{}.move.k", shot.id), || self.eval(&m.k, None))?
+            .num()
+            .or_else(fail)
+    }
+
     /// The final value of one scalar of the frame state.
     fn state(&self, path: &str) -> R<f64> {
         let shot = self.shot().expect("state needs a time");
@@ -397,12 +404,7 @@ impl<'f> Ctx<'f> {
                 let m = shot.mov.as_ref().unwrap();
                 let a = self.pose_value(&m.from, path)?.num().or_else(fail)?;
                 let b = self.pose_value(&m.to, path)?.num().or_else(fail)?;
-                let k = self
-                    .memo("k".into(), format!("shots.{}.move.k", shot.id), || {
-                        self.eval(&m.k, None)
-                    })?
-                    .num()
-                    .or_else(fail)?;
+                let k = self.k(shot, m)?;
                 return Ok(Value::Num(expr::lerp(a, b, k)));
             }
             self.base_value(path)
@@ -505,12 +507,13 @@ impl Frame {
     }
 }
 
-pub fn state_at(
-    film: &Film,
+/// The names a frame at `t` can read.
+fn frame_ctx<'f>(
+    film: &'f Film,
     t: f64,
-    params: &BTreeMap<String, f64>,
-    anchors: &Anchors,
-) -> R<Frame> {
+    params: &'f BTreeMap<String, f64>,
+    anchors: &'f Anchors,
+) -> R<Ctx<'f>> {
     let Some(index) = film.shot_index(t.clamp(0.0, film.duration)) else {
         return fail("the film has no shots");
     };
@@ -523,7 +526,7 @@ pub fn state_at(
     } else {
         1.0
     };
-    let cx = Ctx::new(
+    Ok(Ctx::new(
         film,
         params,
         anchors,
@@ -534,7 +537,30 @@ pub fn state_at(
             local,
             duration,
         }),
-    );
+    ))
+}
+
+/// How far the shot at `t` is along its move: 0 at `from`, 1 at `to`, and 0 without one.
+pub(crate) fn move_k(
+    film: &Film,
+    t: f64,
+    params: &BTreeMap<String, f64>,
+    anchors: &Anchors,
+) -> R<f64> {
+    let cx = frame_ctx(film, t, params, anchors)?;
+    let shot = cx.shot().expect("a frame is in a shot");
+    shot.mov.as_ref().map_or(Ok(0.0), |m| cx.k(shot, m))
+}
+
+pub fn state_at(
+    film: &Film,
+    t: f64,
+    params: &BTreeMap<String, f64>,
+    anchors: &Anchors,
+) -> R<Frame> {
+    let cx = frame_ctx(film, t, params, anchors)?;
+    let shot = cx.shot().expect("a frame is in a shot");
+    let time = t.clamp(0.0, film.duration);
     let mut values = BTreeMap::new();
     for path in SCALARS {
         values.insert(*path, cx.state(path)?);

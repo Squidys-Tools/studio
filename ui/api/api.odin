@@ -17,6 +17,8 @@ API_VERSION :: "api.version"
 COPY_FRAME :: "copy.frame"
 // play a film on a copy and write a PNG per frame (`studio copy --frames`)
 COPY_SEQUENCE :: "copy.sequence"
+// make the frame at t read as given, by changing the values behind it (`film adjust`)
+FILM_ADJUST :: "film.adjust"
 // apply JSON ops, check, and write unless it adds a problem (`film apply`)
 FILM_APPLY :: "film.apply"
 // every problem, or ok and what changed since the last clean check (`film check`)
@@ -180,6 +182,27 @@ Copy_Sequence :: struct {
 	link_ms: u64 `json:"linkMs"`,
 }
 
+Adjust_Params :: struct {
+	film: string `json:"film"`,
+	// The time in seconds the values are for.
+	t: f64 `json:"t"`,
+	// Flat field paths, as `film.look` gives them, to the values they should have at `t`.
+	values: map[string]f64 `json:"values"`,
+	// Preview; write nothing.
+	dry: Maybe(bool) `json:"dry,omitempty"`,
+}
+
+Adjust_Result :: struct {
+	text: string `json:"text"`,
+	// Whether the file was written.
+	written: bool `json:"written"`,
+	// What each field reads at `t` now; a param at the end of its range stops short.
+	values: map[string]f64 `json:"values"`,
+	// Ops for `film.apply`, as text, that take the film back to what it was before. Empty
+	// when nothing changed.
+	undo: string `json:"undo"`,
+}
+
 Apply_Params :: struct {
 	film: string `json:"film"`,
 	// Parsed by the film code, so a bad op is answered as `film apply` answers it.
@@ -209,6 +232,9 @@ Write_Result :: struct {
 	problems: []Problem `json:"problems"`,
 	// Those it did not have before (written only with `force`).
 	new_problems: []Problem `json:"newProblems"`,
+	// Ops for `film.apply`, as text, that take the film back to what it was before. Empty
+	// when nothing changed.
+	undo: string `json:"undo"`,
 }
 
 // A problem with a film, located by the path of the value that failed.

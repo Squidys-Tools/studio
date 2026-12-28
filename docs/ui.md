@@ -1,6 +1,6 @@
 # The UI
 
-`ui/` is studio's window: open a film, see its frames, scrub through them. It is written in [Odin](https://odin-lang.org) and is a separate program that talks to `studio serve` through the command API (docs/api.md), so it does nothing an agent cannot. When it needs something new, that becomes a command first.
+`ui/` is studio's window: open a film, see its frames, scrub through them, and change its camera and cuts. It is written in [Odin](https://odin-lang.org) and is a separate program that talks to `studio serve` through the command API (docs/api.md), so it does nothing an agent cannot. When it needs something new, that becomes a command first.
 
 ```
 studio-ui [<film>] [--root <dir>] [--at <seconds>] [--software] [--pipe <name>] [--studio <path>]
@@ -15,6 +15,10 @@ Without a film it lists the project's. `README.md` says how to build it.
 - **Play** with the space bar, with the film's sound. The picture follows the sound: where frames cannot be drawn in time, some are left out, and the top bar says how many a second are shown. They are 960×540, unless the machine can draw them at full size in time. Playing the same stretch again shows more of them, since it draws the ones it left out.
 - **Zoom** the timeline with Ctrl and the wheel, move along it with the wheel, and press F to see the whole film again.
 - **Edits show up by themselves.** Change the film's file or the copy's in an editor, or let an agent do it, and the window follows. A film that stops loading keeps its last good picture, with the error beside it.
+- **Move the camera** on the picture itself: drag to turn it, drag with Shift or the middle button to slide it along, and use the wheel to come closer. In every case the picture follows the pointer.
+- **Change a number** on the right by dragging it sideways, slower with Shift, or click it and type; Enter takes it and Esc does not.
+- **Move a cut** by dragging the edge between two shots. With Shift, everything after it moves along and the film gets longer or shorter. The film's end drags too.
+- **Undo and redo** go through every change made in the window, and a drag is one. The top bar says what a change wrote. Everything is in the film's file at once; there is nothing to save.
 - The buttons right of the timecode show one **pass** of the frame: scene, depth, CoC, DoF or bloom.
 - "Filming" at the top is the **copy** in the film's window. It starts as the one the film is named after.
 
@@ -28,6 +32,7 @@ Without a film it lists the project's. `README.md` says how to build it.
 | Home, End | the ends of the film |
 | 1 to 6 | the passes, in the order of their buttons |
 | F | the whole film in the timeline |
+| Ctrl+Z | undo; with Shift, or as Ctrl+Y, redo |
 | Ctrl+O | the list of films; arrows, Enter and Esc work in it |
 | Ctrl+Q | quit |
 
@@ -47,6 +52,8 @@ Without a film it lists the project's. `README.md` says how to build it.
 
 **Playing** is in `playback.odin`. The sound is the film's mix from `sound.bounce`, asked for as soon as a film opens or changes, so playing starts at once; a film that changes while it plays goes on in the new mix. The sound card is the clock: `clock_follow` keeps the film's time to what it has played, and without a sound card the time runs on its own. `next_play_frame` chooses which frame to ask for, up to two seconds ahead of the playhead. Playback stops at a frame that does not render, and shows why. A copy edited while the film plays is noticed when it stops.
 
+**Editing** is in `edit.odin`. A change is a `film.adjust` or `film.apply` to the server, one at a time; while a drag goes on only its newest values wait. The film decides what is written: usually the pose the shot is at or closest to, so the shots that share the pose change with it and the cuts between them stay smooth (docs/film-cli.md, "Adjusting a frame"). Each answer brings the ops that undo it, which is all the undo list holds. A drag changes the film faster than frames come, so a frame of the film a moment ago is shown until a newer one is there. The sound is mixed again once nothing has changed for 0.7 s.
+
 **Frames seen** stay on the GPU, up to 512 MB, so going back over them is instant.
 
 **Drawing.** `gfx/` is a small Vulkan 1.3 renderer: rounded boxes, text from a glyph atlas, and images, all as instances of one quad and one pipeline. The window draws only when something happens. `ui.odin` has the few controls, in immediate mode. Colors, sizes and fonts are inkling's dark theme (`theme.odin`).
@@ -59,6 +66,7 @@ Without a film it lists the project's. `README.md` says how to build it.
 | `app.odin` | the app's state, and what to do with each answer |
 | `server.odin` | starting and connecting to `studio serve` |
 | `frames.odin` | asking for frames and keeping them |
+| `edit.odin` | changing the film: the camera, numbers, cuts, undo |
 | `playback.odin` | the sound, the clock and which frames to play |
 | `views.odin`, `timeline.odin` | what is on screen |
 | `ui.odin`, `theme.odin` | the controls and their look |
@@ -73,5 +81,5 @@ Without a film it lists the project's. `README.md` says how to build it.
 
 - Frames as shared Vulkan images instead of PNGs.
 - Drawing several frames at once while playing: the copy, the stage and the PNG still wait for each other.
-- Editing: the camera, shots and cues, through `film.apply`.
+- More editing: adding, splitting and removing shots, params, cues and the script.
 - Holding each screen to the React studio's with `studio twin diff`, as docs/port-plan.md plans.
